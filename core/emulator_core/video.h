@@ -28,7 +28,7 @@ void video_init( void * p_board );
 void video_benchmark_reset( void );
 uint32_t video_benchmark_read( void );
 
-void video_dma( void );
+void video_advance( uint32_t cycles );
 uint8_t video_glyph_row( uint8_t key, uint8_t row );
 
 bool_t video_vblank( void );

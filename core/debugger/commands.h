@@ -77,6 +77,8 @@ void console_add_command( command_data_t * p_command );
 
 void console_terminate_instance( console_instance_t * p_instance );
 
+void console_select_debugger( console_instance_t * p_instance );
+console_instance_t * console_get_debugger( void );
 void console_set_command_mode ( console_instance_t * p_instance );
 
 ///////////////////////////////////////////////////////////////

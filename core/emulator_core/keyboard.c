@@ -151,6 +151,17 @@ static uint8_t keyboard_loop( uint32_t cycles )
 	return local_loop( cycles );
 }
 
+bool_t keyboard_spoof_key( uint8_t key )
+{
+	if( pending_count < SIZE_OF_ARRAY( pending_keys ) )
+	{
+		pending_keys[pending_count++] = key;
+		return TRUE;
+	}
+
+	return FALSE;
+}
+
 uint8_t keyboard_read_raw( void )
 {
     return keycode;

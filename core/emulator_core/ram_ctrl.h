@@ -21,7 +21,12 @@ void ram_reset( void );
 uint8_t ram_ctrl_read_8( uint16_t addr );
 uint16_t ram_ctrl_read_16(uint16_t addr);
 
-void ram_ctrl_write_8(uint16_t addr, uint8_t data);
+/* Inspect the current mapping; return FALSE for I/O and leave value untouched. */
+bool_t ram_ctrl_peek_8( uint16_t addr, uint8_t * value );
+bool_t ram_ctrl_peek_16( uint16_t addr, uint16_t * value );
+
+/* Perform a live guest write; return FALSE for read-only memory. */
+bool_t ram_ctrl_write_8( uint16_t addr, uint8_t data );
 
 uint8_t * ram_ctrl_get_pointer( uint16_t address, bool_t is_read );
 

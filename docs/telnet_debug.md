@@ -38,28 +38,29 @@ for it and wait for the prompt instead of assuming connection means ready.
 | Input limit | At most 127 bytes before the terminator. Use lowercase command and subcommand names, a single space between tokens, and no leading or trailing whitespace. |
 | Output | Replies mix LF and CRLF, with blank lines around prompts. Buffer until a full prompt is present, then split the preceding text into lines. A TCP read can contain part of a line, several lines, or several prompts. |
 | Errors | Unknown commands and many invalid arguments produce only another prompt, not a structured error. Check for the expected output and verify state changes when possible. |
-| Sessions | Use one controlling connection. Breakpoints and CPU state are shared. Disassembly and stop records are broadcast; the prompt that accompanies an asynchronous stop goes to the currently selected controlling client. |
+| Sessions | Use one controlling connection. Breakpoints, traps, and CPU state are shared. Disassembly and stop records are broadcast; the prompt that accompanies an asynchronous stop goes to the currently selected controlling client. |
 
 Send one command at a time; don't pipeline execution commands. In particular:
 
 - **A prompt means the console is ready, not that the CPU is stopped.** A
   stop is indicated by the register record described below.
-- `pause`, `step`, and `next` leave command mode until the stop callback
-  restores it. Ordinary input received in the meantime is discarded, not
+- `pause` completes in its own command response. Accepted `step` and `next`
+  requests leave command mode until the stop callback restores it. Ordinary
+  input received in the meantime is discarded, not
   queued. If you know the console is still out of command mode, a single
   raw Escape byte (`0x1B`, without a newline) restores its prompt. Escape
   alone does **not** stop or resume the CPU. Don't send it into a normal
   command prompt.
 - Make reads time-bounded and preserve bytes past each prompt for the next
   response. The socket output is nonblocking and has no retry or loss
-  detection. Keep `dump` requests small, verify output before using it, and
+  detection. Keep memory requests small, verify output before using it, and
   don't blindly resend `step` or `cont` after a timeout.
 
 ## Command reference
 
-In the syntax below, `$` is literal. Use four hex digits for a 16-bit
-address (`$0200`), two for a zero-page address (`$2A`), and decimal counts
-and breakpoint indexes.
+In the syntax below, `$` is literal. Addresses and byte values are
+hexadecimal (`$305` or `$0305`, `$2A`); counts and breakpoint indexes are
+decimal.
 
 | Command | Effect and reply |
 |---|---|
@@ -69,12 +70,22 @@ and breakpoint indexes.
 | `brk add $ADDR` | Allocates the first free execution-breakpoint slot and reports `New breakpoint INDEX: $ADDR`. |
 | `brk list` | Lists occupied slots as `INDEX: $ADDR`, one per line in index order. An empty table produces no breakpoint lines. |
 | `brk del INDEX` | Clears a slot. Use a single decimal digit `0` through `7`; there is no confirmation text. Verify with `brk list`. |
-| `pause` | Selects this client to receive stop prompts and requests a stop at the next instruction boundary, **after executing one instruction**. The stop record and prompt are asynchronous. |
-| `step` | From a debugger stop, executes one instruction and returns a stop record and prompt. |
+| `trap state [NEW_STATE]` | Reports `Trap state: on` or `Trap state: off`. Passing `on` or `off` enables or disables matching without deleting rules. |
+| `trap read $ADDR [$VALUE]` | Stops after a CPU data read from `$ADDR`. If `$VALUE` is given, only that returned byte matches. Excludes instruction fetches. |
+| `trap write $ADDR [$VALUE]` | Stops after a CPU write to `$ADDR`. If `$VALUE` is given, only that byte on the bus matches. |
+| `trap clear $ADDR` | Removes the trap at `$ADDR`, whether it watches reads or writes. |
+| `pause` | Stops at the current instruction boundary without executing the next instruction. Returns a stop record and prompt immediately. Repeating it does not advance the CPU. |
+| `status` | Reports `Status: STATE PC=$ADDR cycles=N` and a prompt without changing execution state. |
+| `step` | From a debugger stop, executes one instruction and returns a stop record and prompt. If not stopped, replies `Error: CPU is not stopped`. |
 | `next` | Same as `step`, including at `JSR`. It does not step over subroutines. |
 | `cont` | Resumes normal execution with breakpoints enabled. Returns an immediate prompt. A later stop produces a separate record and prompt. |
-| `dump $ADDR COUNT` | Disassembles up to `COUNT` rows from `$ADDR`, showing the raw bytes for each displayed row. `COUNT` is a positive **decimal instruction count**, not a byte count. |
+| `dump $ADDR COUNT` | Shows 1–256 bytes in aligned 16-byte hex rows. It never reads live I/O; unavailable bytes appear as `??`. The range must not wrap past `$FFFF`. |
 | `dump help` | Prints the `dump` syntax. |
+| `disasm $ADDR COUNT` | Disassembles up to `COUNT` instructions without reading live I/O or changing slot selection. |
+| `disasm help` | Prints the `disasm` syntax. |
+| `peek $ADDR` | Reads one byte through the live guest bus. Reply: `$ADDR: HH`. Reading an I/O register can have side effects. |
+| `poke $ADDR $VALUE` | Writes one byte through the live guest bus. Reply on success: `$ADDR <- $HH`. `$VALUE` must fit in one byte. ROM writes are refused. |
+| `spoof $KEY` | Queues one hexadecimal key byte (`$00`–`$FF`) for the guest keyboard. Success returns only the normal prompt. |
 | `zpg16 $ZZ` | Reads a little-endian pointer from main RAM. Reply: `zpg16 = $hhhh`. |
 | `zpg16 ind $ZZ` | Dereferences that pointer in main RAM for one byte. Reply: `zpg16 (ind) = $hh`. |
 | `zpg16 help` | Lists both zero-page forms. |
@@ -82,11 +93,16 @@ and breakpoint indexes.
 
 ### Execution control and breakpoints
 
-Start a controlled session with `pause` and wait for its stop record before
-using `step` or `next`. Those two commands don't select a controlling client
-on their own. `pause` is **not idempotent**: if the CPU is already stopped,
-it executes one more instruction. There is no separate `regs` or
-`status` command; retain the register record from the most recent stop.
+Start a controlled session with `pause` and consume its stop record and
+prompt before using `step` or `next`. `pause` is idempotent; use it to inspect
+the current disassembly and full registers again without advancing the guest.
+
+`status` reports one line, for example `Status: stopped PC=$2000 cycles=716`.
+The states are `running` (including host-clock throttling), `stopped`
+(a debugger halt), and `stepping` (one pending step). `PC` is the current
+16-bit program counter, and `cycles` is the total emulated CPU cycle count
+since reset, in decimal modulo `2^32`. A running result is a snapshot; execution
+can advance by the time the client receives it.
 
 - Breakpoints compare against the **16-bit CPU program counter**, not a
   particular bank, file offset, or symbol. They stop **before** the
@@ -99,17 +115,51 @@ it executes one more instruction. There is no separate `regs` or
 - `cont` at a PC that still has a breakpoint can stop immediately at the
   same PC. To pass it, `step` once before continuing, or remove **all**
   entries at that PC if you no longer need them.
-- `pause`, a successful `brk add`, and `brk del` select the controlling
-  client that gets the stop prompt. Do not rely on reconnecting mid-run
-  or on `exit` safely detaching a controlling client from future stops.
-  Keep the connection open for the debugging run. If the script owns the
-  emulator, shut the emulator down before discarding an active session.
+- `pause`, `cont`, an accepted `step`/`next`, a successful `brk add`,
+  `brk del`, a successful `trap read`/`write`, and `trap state on` select
+  the client that gets future stop prompts.
+  `exit` clears that selection if it belongs to the disconnecting client;
+  the CPU, breakpoints, and traps remain as they were.
+
+### Memory access traps
+
+Traps are watchpoints on the CPU's 16-bit guest bus address, regardless of
+the current memory bank. Read traps observe the returned byte; write traps
+observe the byte the CPU attempted to write, even if a device or read-only
+mapping ignores it. The optional value is hexadecimal (`$00`–`$FF`).
+
+- CPU data accesses to memory-mapped I/O, indirect pointers, and the stack
+  can trigger traps. Opcode and instruction operand fetches do not.
+  `dump`, `disasm`, `peek`, `poke`, and separate DMA accesses do not count
+  as CPU accesses.
+- The instruction completes and its side effects are committed before the
+  stop. If more than one access matches during that instruction, only the
+  first is reported. `cont` does not replay the access.
+- There are 16 addresses total across read and write traps. Setting a rule
+  on an existing address replaces it, including its access type and value
+  filter, without consuming another slot. A new address on a full table
+  returns `Error: trap table is full (16 addresses)`.
+- Traps start enabled. `trap state off` suspends matching without removing
+  rules or disabling execution breakpoints. A CPU reset clears the rules
+  and restores the enabled state.
+
+Setup, removal, and state changes return their own prompt. Example:
+
+```text
+/> trap write $0400 $C1
+Trap set: write $0400 = $C1
+/> trap state
+Trap state: on
+/> trap clear $0400
+Trap cleared: $0400
+```
 
 ### Stop records
 
-On an execution breakpoint, `pause`, `step`, or `next`, the console prints
-the disassembly for the **stop PC**, then one register line, then a prompt
-on the controlling connection. Example (spacing and values can vary):
+On an execution breakpoint, a trap, `pause`, `step`, or `next`, the
+console prints the disassembly for the **stop PC**, then one register
+line, then a prompt on the controlling connection. Example (spacing and
+values can vary):
 
 ```text
  $2002: A9 2A   LDA #$2A     ;
@@ -120,50 +170,95 @@ on the controlling connection. Example (spacing and values can vary):
 The actual prompt has a trailing space. `A`, `X`, `Y`, and `PS` are two hex
 digits; `SP` and `PC` are four. `SP` is displayed as a stack address and
 `PS` is the processor-status byte. `PC` is where execution stopped, not
-the address of the last instruction executed. After a step, the disassembly
-normally shows the *next* instruction. The text has no stop reason, cycle
-count, or breakpoint index, so correlate the reported PC with the intended
-command and your breakpoint list.
+the address of the last instruction executed. After a step or trap, the
+disassembly normally shows the *next* instruction.
 
-**Status-flag caveat:** the [CPU core](../core/emulator_core/cpu.c) keeps
-some flags in temporary state during instruction execution. A single-step
-stop can skip write-back of N, V, Z, and C to `PS`. Don't rely on `PS` from
-a step, or on stepping through a flag-dependent sequence behaving exactly
-like normal execution. Run to a breakpoint past that sequence to inspect
-it under normal execution.
+A trap adds a line before the disassembly, for example
+`Trap hit: write $0400 = $C1 at PC=$2000`. Here `$2000` is the address
+of the instruction that made the access, not necessarily the stop PC in
+the register line. After `cont`, this line arrives with the later stop
+frame, not with the immediate command prompt.
 
-### Reading guest memory
+Single-step and continuous execution share the same instruction retirement
+path. A step reports committed status flags and includes normal interrupt
+handling: if an interrupt was taken at that boundary, the stop PC can be
+the interrupt handler entry. Guest video and other cycle-driven work do not
+advance while paused. Comparing runs still requires the same initial state
+and external inputs, including keyboard, mouse, wall-clock device reads,
+and any writes by a separate DMA client.
 
-`dump $0200 4` asks for four disassembly rows starting at `$0200`. Each row
-has this shape:
+### Safe inspection: `dump` and `disasm`
+
+`dump $305 32` shows exactly 32 byte positions, from `$0305` through `$0324`.
+The first row starts with the requested address but leaves blank columns
+before it. Subsequent rows start on 16-byte boundaries. For example, if
+these bytes are all zero:
+
+```text
+/> dump $305 32
+$0305:                00 00 00 00 00 00 00 00 00 00 00
+$0310: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+$0320: 00 00 00 00 00
+```
+
+`dump` uses the CPU's current read mapping without dispatching I/O reads or
+changing slot selection. Each address in the `$C000`–`$C0FF` I/O page is
+shown as `??`; that token counts as one byte position, not a zero byte.
+Stop the CPU first if you need a snapshot across multiple commands, and
+don't interleave guest-memory writes from other clients.
+
+Use `disasm $0200 4` for up to four **instruction** rows:
 
 ```text
  $ADDR: BYTE [BYTE [BYTE]]    MNEMONIC [OPERAND] ; [COMMENT]
 ```
 
-For memory examination, parse the leading `$ADDR:` and the one to three
-two-digit hex byte tokens that follow it. The mnemonic, operands,
-annotations, and padding are for display. In particular, row boundaries
-follow the current disassembler, so don't use row count or the printed
-mnemonic to infer what the live CPU executed. Row generation stops before
-starting a row at `$FFFF`.
+`disasm` and the automatic disassembly at a stop use the same safe read path
+as `dump`, including for indirect-operand annotations. Unavailable bytes
+appear as `??`; an unavailable indirect target is not shown as an address.
+Disassembly stops when the next row would start past `$FFFF`.
 
-To collect a byte range in ordinary RAM:
+If you're updating a script written for the older console, replace
+`dump $ADDR COUNT` with `disasm $ADDR COUNT` for instruction output, and
+replace `peek $ADDR COUNT` with `dump $ADDR COUNT` for passive byte reads.
 
-1. Stop the CPU so guest code doesn't change memory between commands.
-2. Use small `dump` requests. Require that the first row starts at the
-   requested address and that each subsequent row starts immediately after
-   the bytes printed on the previous row.
-3. If you need more data, start the next request at the last row's address
-   plus the number of byte tokens on that row. Trim any excess bytes at the
-   end of the range.
+### Live bus access: `peek` and `poke`
 
-`dump` uses the CPU's **current read mapping**, including soft switches,
-RAM banking, and ROM selection. It is **not a side-effect-free memory peek**:
-the disassembler fetches the opcode and the next two bytes, even for
-shorter rows. Keep reads (including lookahead) away from memory-mapped I/O,
-especially `$C000`–`$C0FF`. A stop's automatic disassembly uses the same
-read path; prefer breakpoints in normal code.
+These are real guest bus accesses, even while the CPU is stopped. Use
+`dump` or `disasm` if you want to observe without altering device state.
+
+```text
+/> poke $0305 $2A
+$0305 <- $2A
+/> peek $0305
+$0305: 2A
+```
+
+`peek` performs one live read. For example, reading the keyboard strobe at
+`$C010` can clear it. `poke` performs one live write without doing a readback;
+I/O writes may operate a soft switch or send data to a peripheral rather than
+store the supplied value. Read and write banking can differ. `poke` honors
+the current write mapping, including write-enabled language-card RAM, and
+returns `Error: $ADDR is read-only` for protected ROM instead of patching it.
+
+### Injecting a guest keystroke: `spoof`
+
+`spoof $41` queues `A`; `spoof $0D` queues Return. The byte goes directly
+into the guest keyboard FIFO, without SDL key translation or modifier
+handling. You can queue keys while paused without advancing the CPU.
+
+The guest reads queued keys in order through `$C000` and acknowledges each
+key through `$C010`. The keyboard sets bit 7 when a key is ready, so
+normally send a seven-bit Apple II key code. A live `peek $C000` can latch
+a queued key; `dump` and `disasm` leave the queue alone.
+
+The queue holds eight pending bytes, shared with normal keyboard input.
+An accepted command returns only the prompt, not confirmation that the
+guest has read the key. If the queue is full, the command replies
+`Error: keyboard buffer is full` and does not enqueue the byte. Invalid
+arguments return `Usage: spoof $key`.
+
+### Zero-page pointers
 
 `zpg16` is different: it bypasses the CPU map and uses backing **main
 RAM**. In these formulas `ZZ` is masked to eight bits:
@@ -181,9 +276,8 @@ reads the high byte from `$0100`, **not** `$0000`. An indirect read of
 `$C000` through this command reads the backing RAM byte, not the keyboard
 soft switch.
 
-This console has no raw memory block command, memory-write or register-set
-command, bank selector, watchpoints, conditional breakpoints, or trace
-stream.
+This console has no register-set command, dedicated bank selector,
+conditional execution breakpoints, or trace stream.
 
 ## Automation patterns
 
@@ -192,6 +286,12 @@ returned index with `brk list`. Send `cont`, consume its immediate prompt,
 then wait for a *second* frame containing the stop registers. Check `PC`;
 another breakpoint may have fired first. Delete any temporary entry and
 check the list. If the wait times out, the CPU may still be running.
+
+**Run until a memory access.** Pause, set `trap read $C000` or
+`trap write $0400 $C1`, and check `trap state`. Send `cont`, consume its
+immediate prompt, and then wait for a stop frame. Match the `Trap hit:`
+line to your rule; an execution breakpoint could stop the CPU first.
+Use `trap clear $ADDR` when you no longer need the rule.
 
 **Step over a subroutine.** If stopped at a known `JSR`, place a temporary
 breakpoint at its return address (the instruction after the three-byte
@@ -202,14 +302,13 @@ not hit it. `next` itself single-steps into the call.
 **Build an execution log.** Record the stop PC and registers, optionally
 capture a short disassembly and relevant zero-page pointers, then single-step
 or run to the next breakpoint. Preserve raw frames for diagnosis, and
-record the emulator build and guest disk/ROM versions. Use normal execution
-with breakpoints for flag-sensitive sequences.
+record the emulator build and guest disk/ROM versions.
 
 ### Python 3 example
 
 The example uses a standard-library socket. It pauses a local emulator,
-reads instruction-byte columns from ordinary RAM, then steps once. It
-leaves the CPU stopped when closing the console.
+dumps 16 bytes from an unaligned RAM address, then steps once. It leaves the
+CPU stopped when closing the console.
 
 ```python
 import re
@@ -222,7 +321,8 @@ REGISTERS = re.compile(
     r"Y=(?P<Y>[0-9A-Fa-f]{2}) SP=(?P<SP>[0-9A-Fa-f]{4}) "
     r"PS=(?P<PS>[0-9A-Fa-f]{2}) PC=(?P<PC>[0-9A-Fa-f]{4})"
 )
-ROW = re.compile(r"^\s*\$([0-9A-Fa-f]{4}):\s+((?:[0-9A-Fa-f]{2}[ \t]+){1,3})")
+HEX_BYTE = r"(?:[0-9A-Fa-f]{2}|\?\?)"
+DUMP_ROW = re.compile(rf"\$([0-9A-Fa-f]{{4}}): +({HEX_BYTE}(?: {HEX_BYTE}){{0,15}})")
 
 
 class Console:
@@ -269,18 +369,25 @@ def stopped(frame):
     raise ValueError(f"prompt arrived without a CPU stop record: {frame!r}")
 
 
-def dump_bytes(console, address, rows):
-    frame = console.command(f"dump ${address:04X} {rows}")
-    lines = [line for line in frame.splitlines() if line.strip()]
-    if len(lines) != rows:
-        raise ValueError(f"expected {rows} dump rows, received {len(lines)}")
-    data = bytearray()
-    for line in lines:
-        match = ROW.match(line)
+def dump_bytes(console, address, count):
+    if not 0 <= address < 0x10000 or not 1 <= count <= min(256, 0x10000 - address):
+        raise ValueError("invalid dump range")
+    frame = console.command(f"dump ${address:04X} {count}")
+    data = []
+    for line in frame.splitlines():
+        if not line.strip():
+            continue
+        match = DUMP_ROW.fullmatch(line)
         if not match or int(match[1], 16) != address + len(data):
             raise ValueError(f"unexpected dump row: {line!r}")
-        data.extend(bytes.fromhex(match[2]))
-    return bytes(data)
+        tokens = match[2].split()
+        remaining_on_row = 16 - ((address + len(data)) % 16)
+        if len(tokens) != min(remaining_on_row, count - len(data)):
+            raise ValueError(f"incomplete or misaligned dump row: {line!r}")
+        data.extend(None if token == "??" else int(token, 16) for token in tokens)
+    if len(data) != count:
+        raise ValueError(f"expected {count} byte positions, received {len(data)}")
+    return data
 
 
 with socket.create_connection(("127.0.0.1", 2555), timeout=5) as sock:
@@ -288,7 +395,7 @@ with socket.create_connection(("127.0.0.1", 2555), timeout=5) as sock:
     debug.frame()                         # Initial prompt
     before = stopped(debug.command("pause"))
     print(f"Stopped at ${before['PC']:04X}")
-    print(dump_bytes(debug, 0x0200, 4).hex(" "))
+    print(" ".join("??" if byte is None else f"{byte:02x}" for byte in dump_bytes(debug, 0x0305, 16)))
     after = stopped(debug.command("step"))
     print(f"Next PC: ${after['PC']:04X}")
     debug.send("exit")
@@ -310,7 +417,7 @@ These are proposed companion guides, not features of the current console:
 | **Apple IIe memory map and safe inspection** | Main/aux RAM, language-card banks, ROM and slot selection, soft-switch side effects, and how to choose safe dump ranges. Define the difference between CPU-visible reads and side-effect-free snapshots. |
 | **Symbols and repeatable guest debugging** | Load addresses, assembler listings and symbol maps, ProDOS/DOS entry points, stack inspection, and worked run-to/step-over sessions. Include a small disposable fixture with known PCs and memory changes. |
 | **65C02 stepping, interrupts, and cycle traces** | Expected instruction/flag/interrupt behavior, known debugger discrepancies, and how to correlate CPU state with video and Disk II events. Provide reference traces for a few reproducible timing cases. |
-| **Machine-readable debugger protocol design** | Version negotiation, request IDs, separate stop events with explicit reasons, safe raw memory and register snapshots, and possible watchpoints and tracing. Include client lifecycle, permissions, and compatibility tests before exposing new commands. |
+| **Machine-readable debugger protocol design** | Version negotiation, request IDs, separate stop events with explicit reasons, structured memory and register snapshots, and possible watchpoint ranges and tracing. Include client lifecycle, permissions, and compatibility tests before exposing new commands. |
 
 Implementation references:
 [console framing and dispatch](../core/debugger/commands.c),

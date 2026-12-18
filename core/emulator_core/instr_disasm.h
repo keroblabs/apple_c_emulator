@@ -7,26 +7,22 @@
 *
 ***/
 
-#define AABS     addr_id = ADDR_ABS;   comment_addr = cpu_read_16( curr_pc + 1 );
-#define ABSIINDX addr_id = ADDR_INDX;  comment_addr = cpu_read_16( cpu_read_16( curr_pc + 1 ) + ( uint16_t )regs.x );
-#define ABSX     addr_id = ADDR_ABSX;  comment_addr = cpu_read_16( curr_pc + 1 ) + ( uint16_t )regs.x;
-#define ABSY     addr_id = ADDR_ABSY;  comment_addr = cpu_read_16( curr_pc + 1 ) + ( uint16_t )regs.y;
-#define IABS     addr_id = ADDR_IABS;  comment_addr = cpu_read_16( cpu_read_16( curr_pc + 1 ) );
-#define ACC      addr_id = ADDR_IMM;
-#define IMM      addr_id = ADDR_IMM;   comment_addr = curr_pc + 1;
-#define IMPLIED  addr_id = ADDR_IMM;
-#define REL      addr_id = ADDR_REL;   comment_addr = ( signed char )cpu_read_8( curr_pc + 1 ) + curr_pc;
-#define STACK    addr_id = ADDR_IMM;
-#define ZPG      addr_id = ADDR_ZPG;   comment_addr = ( uint16_t )cpu_read_8( curr_pc + 1 );
-#define INDX     addr_id = ADDR_INDX;  comment_addr = cpu_read_16( ( cpu_read_8( curr_pc + 1 ) + regs.x ) & 0xFF);
-#define ZPGX     addr_id = ADDR_ZPGX;  comment_addr = ( uint16_t )( cpu_read_8( curr_pc + 1 ) + regs.x ) & 0xFF;
-#define ZPGY     addr_id = ADDR_ZPGY;  comment_addr = ( uint16_t )( cpu_read_8( curr_pc + 1 ) + regs.y ) & 0xFF;
-#define INDY     addr_id = ADDR_INDY;  comment_addr = ( cpu_read_16( ( uint16_t )cpu_read_8( curr_pc + 1 ) ) ) + ( uint16_t )regs.y;
-#define IZPG     addr_id = ADDR_IZPG;  if( cpu_read_8( curr_pc + 1 ) == 0xFF ) {                                                            \
-                                            comment_addr = ( uint16_t )cpu_read_8( 0xFF ) + ( ( uint16_t )cpu_read_8( 0 ) * 256 );      \
-                                            }                                                                                           \
-                                        else                                                                                            \
-                                            comment_addr = cpu_read_16( ( uint16_t )cpu_read_8( curr_pc + 1 ) );
+#define AABS     addr_id = ADDR_ABS;
+#define ABSIINDX addr_id = ADDR_ABSIINDX;
+#define ABSX     addr_id = ADDR_ABSX;
+#define ABSY     addr_id = ADDR_ABSY;
+#define IABS     addr_id = ADDR_IABS;
+#define ACC      addr_id = ADDR_IMPLIED;
+#define IMM      addr_id = ADDR_IMM;
+#define IMPLIED  addr_id = ADDR_IMPLIED;
+#define REL      addr_id = ADDR_REL;
+#define STACK    addr_id = ADDR_IMPLIED;
+#define ZPG      addr_id = ADDR_ZPG;
+#define INDX     addr_id = ADDR_INDX;
+#define ZPGX     addr_id = ADDR_ZPGX;
+#define ZPGY     addr_id = ADDR_ZPGY;
+#define INDY     addr_id = ADDR_INDY;
+#define IZPG     addr_id = ADDR_IZPG;
 
 
 #define CYC(a)
@@ -145,8 +141,8 @@
 #define TYA      strcpy( str_opcode, "TYA" );
 #define WAI      strcpy( str_opcode, "WAI" );
 #define INVALID1 strcpy( str_opcode, "NOP" ); addr_id = ADDR_INVALID1;
-#define INVALID2 strcpy( str_opcode, "NOP" ); addr_id = ADDR_INVALID1;
-#define INVALID3 strcpy( str_opcode, "NOP" ); addr_id = ADDR_INVALID1;
+#define INVALID2 strcpy( str_opcode, "NOP" ); addr_id = ADDR_INVALID2;
+#define INVALID3 strcpy( str_opcode, "NOP" ); addr_id = ADDR_INVALID3;
 
 
 #endif

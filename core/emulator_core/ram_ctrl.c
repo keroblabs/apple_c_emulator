@@ -154,51 +154,28 @@ static uint8_t * memory_map_normal( uint16_t address, uint8_t ram_switch )
     return GET_MEMORY_PTR(mem_address);
 }
 
-static uint8_t * memory_map_iosel( uint16_t address, uint8_t ram_switch )
+static uint8_t * slot_rom_pointer( uint16_t address, uint8_t slot, uint16_t mask )
 {
-    uint8_t index = ( address & 0x0F00 ) >> 8;
-
-    if( ( slot_index == 0 ) || ( index == 3 ) ) iostb_index = index;
-    slot_index = index;
-
     if( ( board->sw_switch[SW_SLOTXROM] == TRUE ) ||
-        ( ( board->sw_switch[SW_SLOT3ROM] == FALSE ) && ( slot_index == 3 ) ) )
+        ( ( board->sw_switch[SW_SLOT3ROM] == FALSE ) && ( slot == 3 ) ) )
     {
         return &rom_memory[ address - 0xC000 + 0x4000 ];
     }
-    else if( fw_slots[ slot_index ] != NULL )
+    if( slot != 0 && fw_slots[slot] != NULL )
     {
-        return &fw_slots[ slot_index ][ address & 0x0FF ];
+        return &fw_slots[slot][address & mask];
     }
-    
-    return( &dummy_addr_read );
+    return &dummy_addr_read;
+}
+
+static uint8_t * memory_map_iosel( uint16_t address, uint8_t ram_switch )
+{
+    return slot_rom_pointer( address, (address >> 8) & 0x07, 0x0ff );
 }
 
 static uint8_t * memory_map_iostb( uint16_t address, uint8_t ram_switch )
 {
-    uint8_t * ret = &dummy_addr_read;
-    
-    if( ( board->sw_switch[SW_SLOTXROM] == TRUE ) ||
-       ( ( board->sw_switch[SW_SLOT3ROM] == FALSE ) && ( iostb_index == 3 ) ) )
-    {
-        ret = &rom_memory[ address - 0xC000 + 0x4000 ];
-    }
-    else if( ( iostb_index != 0 ) && ( fw_slots[ iostb_index ] != NULL ) )
-    {
-        ret = &fw_slots[ iostb_index ][ address & 0xFFF ];
-    }
-    else
-    {
-        ret = &dummy_addr_read;
-    }
-
-    if( address == 0xCFFF )
-    {
-        slot_index = 0;
-        iostb_index = 0;
-    }
-    
-    return ret;
+    return slot_rom_pointer( address, iostb_index, 0x0fff );
 }
 
 static uint8_t * memory_map_rom_0( uint16_t address, uint8_t ram_switch )
@@ -247,7 +224,23 @@ static uint8_t * memory_map_rom_1( uint16_t address, uint8_t ram_switch )
 uint8_t * ram_ctrl_get_pointer( uint16_t address, bool_t is_read )
 {
     const address_map_t map = ram_map[address >> 8];
-    return ( map != NULL ) ? map( address, is_read ? SW_RAMRD : SW_RAMWR ) : NULL;
+    if( map == NULL ) return NULL;
+
+    /* Only a live bus access updates the slot-ROM selection latches. */
+    if( map == memory_map_iosel )
+    {
+        uint8_t index = (address >> 8) & 0x07;
+        if( slot_index == 0 || index == 3 ) iostb_index = index;
+        slot_index = index;
+    }
+
+    uint8_t * data = map( address, is_read ? SW_RAMRD : SW_RAMWR );
+    if( address == 0xcfff )
+    {
+        slot_index = 0;
+        iostb_index = 0;
+    }
+    return data;
 }
 
 void ram_ctrl_insert_slot( uint8_t slot, uint8_t * fw )
@@ -274,17 +267,36 @@ uint16_t ram_ctrl_read_16(uint16_t addr)
     return ret;
 }
 
-void ram_ctrl_write_8(uint16_t addr, uint8_t data)
+bool_t ram_ctrl_peek_8( uint16_t addr, uint8_t * value )
+{
+    const address_map_t map = ram_map[addr >> 8];
+    if( map == NULL ) return FALSE;
+    *value = *map( addr, SW_RAMRD );
+    return TRUE;
+}
+
+bool_t ram_ctrl_peek_16( uint16_t addr, uint16_t * value )
+{
+    uint8_t lo, hi;
+    if( !ram_ctrl_peek_8( addr, &lo ) || !ram_ctrl_peek_8( (uint16_t)(addr + 1), &hi ) )
+        return FALSE;
+
+    *value = (uint16_t)(lo | ((uint16_t)hi << 8));
+    return TRUE;
+}
+
+bool_t ram_ctrl_write_8( uint16_t addr, uint8_t data )
 {
     uint8_t * p_data = ram_ctrl_get_pointer( addr, FALSE );
-    if( p_data != NULL )
-    {
-        *p_data = data;
-    }
-    else
+    if( p_data == NULL )
     {
         memory_write_io( addr, data );
+        return TRUE;
     }
+
+    if( p_data == &dummy_addr_write || (addr >= 0xc100 && addr < 0xd000) ) return FALSE;
+    *p_data = data;
+    return TRUE;
 }
 
 uint8_t ram_ctrl_read_fw( uint16_t slot, uint16_t address )

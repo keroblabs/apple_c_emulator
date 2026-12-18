@@ -28,7 +28,7 @@
 						ioread[ addr & 0xFF ]( ( uint8_t )( addr & 0xff ), 0 ) \
 						: cpu_read_8( addr ) )
 
-#define READ		cpu_read_8( addr )
+#define READ		cpu_read_effective_8()
 						
 #define SETNZ(a) {                                                          \
                    flagn = ((a) & 0x80);                                    \
@@ -74,29 +74,27 @@
 
 // BUG REPORT!!! IND ZP when set to $FF will get hi byte from $0100 vs. $0000 !!!!
 
-#define AABS     addr = cpu_read_16( regs.pc );  regs.pc += 2;
-#define ABSIINDX addr = cpu_read_16( cpu_read_16( regs.pc ) + ( uint16_t )regs.x );  regs.pc += 2;
-#define ABSX     addr = cpu_indexed_address( cpu_read_16( regs.pc ), regs.x );  regs.pc += 2;
-#define ABSY     addr = cpu_indexed_address( cpu_read_16( regs.pc ), regs.y );  regs.pc += 2;
-#define IABS     addr = cpu_read_16( cpu_read_16( regs.pc ) );  regs.pc += 2;
+#define AABS     addr = cpu_fetch_16( regs.pc );  regs.pc += 2;
+#define ABSIINDX addr = cpu_read_16( cpu_fetch_16( regs.pc ) + ( uint16_t )regs.x );  regs.pc += 2;
+#define ABSX     addr = cpu_indexed_address( cpu_fetch_16( regs.pc ), regs.x );  regs.pc += 2;
+#define ABSY     addr = cpu_indexed_address( cpu_fetch_16( regs.pc ), regs.y );  regs.pc += 2;
+#define IABS     addr = cpu_read_16( cpu_fetch_16( regs.pc ) );  regs.pc += 2;
 #define ACC      { }
-#define IMM      addr = regs.pc++;
+#define IMM      addr = regs.pc++; operand_is_fetch = TRUE;
 #define IMPLIED  { }
-#define REL      addr = ( signed char )cpu_read_8( regs.pc++ );
+#define REL      addr = ( signed char )cpu_fetch_8( regs.pc++ );
 #define STACK    { }
-#define ZPG      addr = ( uint16_t )cpu_read_8( regs.pc++ );
-#define INDX     addr = cpu_read_16( ( cpu_read_8( regs.pc++ ) + regs.x ) & 0xFF);
-#define ZPGX     addr = ( uint16_t )( cpu_read_8( regs.pc++ ) + regs.x ) & 0xFF;
-#define ZPGY     addr = ( uint16_t )( cpu_read_8( regs.pc++ ) + regs.y ) & 0xFF;
+#define ZPG      addr = ( uint16_t )cpu_fetch_8( regs.pc++ );
+#define INDX     addr = cpu_read_16( ( cpu_fetch_8( regs.pc++ ) + regs.x ) & 0xFF);
+#define ZPGX     addr = ( uint16_t )( cpu_fetch_8( regs.pc++ ) + regs.x ) & 0xFF;
+#define ZPGY     addr = ( uint16_t )( cpu_fetch_8( regs.pc++ ) + regs.y ) & 0xFF;
 // #define IZPG     addr = *(LPWORD)(mem+*(mem+regs.pc++));
-#define INDY     addr = cpu_indexed_address( cpu_read_16( cpu_read_8( regs.pc++ ) ), regs.y );
+#define INDY     addr = cpu_indexed_address( cpu_read_16( cpu_fetch_8( regs.pc++ ) ), regs.y );
 
-#define IZPG     if( cpu_read_8( regs.pc ) == 0xFF ) {									\
-					addr = ( uint16_t )cpu_read_8( 0xFF ) + ( ( uint16_t )cpu_read_8( 0 ) * 256 ); 	\
-					regs.pc++;															\
-					}																	\
-				 else																	\
-	  				addr = cpu_read_16( ( uint16_t )cpu_read_8( regs.pc++ ) );
+#define IZPG     { uint8_t zp = cpu_fetch_8( regs.pc++ );                     \
+                   uint8_t lo = cpu_read_8( zp );                             \
+                   uint8_t hi = cpu_read_8( (uint8_t)(zp + 1) );              \
+                   addr = (uint16_t)(lo | ((uint16_t)hi << 8)); }
 
 
 
@@ -228,7 +226,7 @@
                      prev_pc = regs.pc = addr;                              \
                  } else {                                                   \
                      p_co_proc(regs.pc);                                    \
-                     regs.pc += cpu_read_8( regs.pc + 1 ) + 2; }
+                     regs.pc += cpu_fetch_8( regs.pc + 1 ) + 2; }
 #define LDA      regs.a = cpu_read_operand();                               \
                  SETNZ(regs.a)
 #define LDX      regs.x = cpu_read_operand();                               \

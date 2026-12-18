@@ -13,6 +13,7 @@
 
 void keyboard_init( void * board );
 uint8_t keyboard_read_raw( void );
+bool_t keyboard_spoof_key( uint8_t key );
 
 //////////////////////////////////////////////////////////////////////////////////////
 

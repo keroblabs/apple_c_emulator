@@ -1,6 +1,6 @@
 #include "sw_switch.h"
 #include "char_map.h"
-#include "system_timer.h"
+#include "cpu.h"
 #include "io_addr.h"
 #include "ram_ctrl.h"
 #include "video.h"
@@ -11,7 +11,10 @@
 
 typedef uint32_t ( *video_dma_hdl_t )( void );
 
-#define VIDEO_HZ                    40
+#define VIDEO_HZ                    40u
+#define VIDEO_SCAN_COLUMNS          40u
+#define VIDEO_TRANSFER_CYCLES       2u
+#define VIDEO_BLANK_CYCLES          ( CPU_CLOCK_HZ / VIDEO_HZ - SCREEN_HEIGHT * VIDEO_SCAN_COLUMNS * VIDEO_TRANSFER_CYCLES )
 
 #if (LCD_WIDTH == 1140) || (LCD_WIDTH == 1280)
 #define VIDEO_RESCALE_SIZE          56
@@ -131,8 +134,7 @@ static video_dma_hdl_t video_dma_hdl;
 static board_data_t * board;
 static bool_t end_v_scan;
 
-static uint64_t scan_deadline_us;
-static uint32_t video_frame_ms;
+static uint32_t cycles_until_transfer;
 
 static bool_t video_zoom;
 
@@ -347,7 +349,7 @@ void video_h_scan( void )
 	}
 }
 
-void video_dma( void )
+static void video_dma( void )
 {
 	uint16_t index;
 	uint16_t left_margin;
@@ -358,19 +360,6 @@ void video_dma( void )
     uint8_t phase;
     uint8_t colour_info;
     uint8_t colour_cnt;
-
-	if( end_v_scan == TRUE )
-	{
-		if( system_timer_deadline_reached( scan_deadline_us ) )
-		{
-			scan_deadline_us = system_timer_deadline_after_ms( video_frame_ms );
-			end_v_scan = FALSE;
-		}
-		else
-		{
-			return;
-		}
-	}
 
 	if( ( addr_posx & 0x01 ) == 0 )
 	{
@@ -465,10 +454,22 @@ void video_dma( void )
 
 	scan_address++;
 
-	if( ++addr_posx >= 0x28 )
+	if( ++addr_posx >= VIDEO_SCAN_COLUMNS )
 	{
 		video_h_scan();
 	}
+}
+
+void video_advance( uint32_t cycles )
+{
+    while( cycles >= cycles_until_transfer )
+    {
+        cycles -= cycles_until_transfer;
+        end_v_scan = FALSE;
+        video_dma();
+        cycles_until_transfer = VIDEO_TRANSFER_CYCLES + (end_v_scan ? VIDEO_BLANK_CYCLES : 0);
+    }
+    cycles_until_transfer -= cycles;
 }
 
 uint8_t video_get_vlb( uint8_t address, uint8_t null1 ) 
@@ -518,9 +519,8 @@ void video_init( void * p_board )
 {
 	board = ( board_data_t * )p_board;
 
-	video_frame_ms = 1000 / VIDEO_HZ;
 	frame_counter = 0;
-	scan_deadline_us = system_timer_deadline_after_ms( video_frame_ms );
+	cycles_until_transfer = VIDEO_TRANSFER_CYCLES;
 	end_v_scan = FALSE;
 
 	video_v_scan();

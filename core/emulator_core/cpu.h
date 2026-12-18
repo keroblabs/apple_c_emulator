@@ -19,6 +19,8 @@
 #define CO_PROC_ENABLE_TRACE            0x02
 #define CO_PROC_SET_BRKPOINT            0x03
 #define CPU_MAX_BRKPOINT                8
+#define CPU_MAX_TRAPS                   16
+#define CPU_CLOCK_HZ                    1000000u
 
 //////////////////////////////////////////////////////////////////////////////////////
 
@@ -29,6 +31,27 @@ typedef struct step_hook_t_
     struct step_hook_t_ * p_next;
     
 } step_hook_t;
+
+typedef enum
+{
+    CPU_EXEC_RUNNING,
+    CPU_EXEC_STOPPED,
+    CPU_EXEC_STEPPING,
+} cpu_execution_state_t;
+
+typedef enum
+{
+    CPU_TRAP_READ,
+    CPU_TRAP_WRITE,
+} cpu_trap_access_t;
+
+typedef struct
+{
+    uint16_t address;
+    uint16_t instruction_pc;
+    uint8_t value;
+    cpu_trap_access_t access;
+} cpu_trap_hit_t;
 
 typedef struct _regsrec
 {
@@ -55,12 +78,13 @@ void cpu_init( void * board );
 void cpu_reset( void );
 void cpu_boost( void );
 
-void cpu_break_step( bool_t state );
+cpu_execution_state_t cpu_get_execution_state( void );
+void cpu_pause( void );
+bool_t cpu_request_step( void );
+void cpu_continue( void );
 void cpu_turbo_mode( bool_t state );
 
 bool_t cpu_get_turbo_mode( void );
-bool_t cpu_get_break( void );
-bool_t cpu_get_halt( void );
 
 void cpu_benchmark_reset( void );
 uint32_t cpu_benchmark_read( void );
@@ -81,6 +105,13 @@ void cpu_hook_step( step_hook_t * hook_data, cpu_halt_step_t new_hook, void * p_
 
 void cpu_set_breakpoint( uint8_t index, uint16_t brk_addr );
 uint16_t cpu_get_breakpoint( uint8_t index );
+
+bool_t cpu_traps_enabled( void );
+void cpu_traps_enable( bool_t enabled );
+bool_t cpu_trap_set( uint16_t address, cpu_trap_access_t access, const uint8_t * expected_value );
+bool_t cpu_trap_clear( uint16_t address );
+bool_t cpu_trap_get_hit( cpu_trap_hit_t * hit );
+
 void cpu_get_regs( regsrec_t * regs );
 
 void cpu_set_acu( uint8_t acu );

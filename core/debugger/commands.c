@@ -21,6 +21,7 @@ static thread_data_t co_console;
 #endif
 
 static console_instance_t * instance_list;
+static console_instance_t * debugger_instance;
 static command_data_t * command_list;
 
 ////////////////////////////////////////////////////////////////////
@@ -29,6 +30,16 @@ void console_set_command_mode ( console_instance_t * p_instance )
 {
 	p_instance->command_mode = TRUE;
 	console_command_printk( p_instance->socket_accepted, "\r\n%s> ", p_instance->cmd_curr_dir );
+}
+
+void console_select_debugger( console_instance_t * p_instance )
+{
+    debugger_instance = p_instance;
+}
+
+console_instance_t * console_get_debugger( void )
+{
+    return debugger_instance;
 }
 
 void console_execute_command( console_instance_t * p_instance )
@@ -372,6 +383,7 @@ void console_terminate_instance( console_instance_t * p_instance )
             if( prev_instance != NULL ) prev_instance->p_next = p_instance->p_next;
             else instance_list = p_instance->p_next;
             
+            if( debugger_instance == p_instance ) debugger_instance = NULL;
             socket_close_port( p_instance->socket_accepted );
             free( p_instance );
             break;
@@ -424,5 +436,6 @@ void console_add_command( command_data_t * p_command )
 void console_init( void )
 {
     instance_list = NULL;
+    debugger_instance = NULL;
     command_list = NULL;
 }
