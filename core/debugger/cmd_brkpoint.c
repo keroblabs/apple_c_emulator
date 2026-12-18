@@ -80,8 +80,8 @@ static void cmd_zpg16_handler( console_instance_t * p_instance, char * input )
     
     if( !strcmp( input, "help" ) )
     {
-        console_command_printk( p_instance->socket_accepted, "zpg16 ind addr\n" );
-        console_command_printk( p_instance->socket_accepted, "zpg16 addr\n" );
+        console_command_printk( p_instance->socket_accepted, "zpg16 ind $addr\n" );
+        console_command_printk( p_instance->socket_accepted, "zpg16 $addr\n" );
     }
     else if( ( strlen( input ) > 1 ) && !strncmp( input, "$", 1 ) )
     {
@@ -105,7 +105,7 @@ static void cmd_dump_handler( console_instance_t * p_instance, char * input )
     
     if( !strcmp( input, "help" ) )
     {
-        console_command_printk( p_instance->socket_accepted, "dump add len\n" );
+        console_command_printk( p_instance->socket_accepted, "dump $addr len\n" );
     }
     else if( ( strlen( input ) > 6 ) && ( input[0] == '$' ) )
     {
@@ -126,8 +126,8 @@ static void cmd_brk_handler( console_instance_t * p_instance, char * input )
     
     if( !strcmp( input, "help" ) )
     {
-        console_command_printk( p_instance->socket_accepted, "brk add <addr>\n" );
-        console_command_printk( p_instance->socket_accepted, "brk del <index>\n" );
+        console_command_printk( p_instance->socket_accepted, "brk add $addr\n" );
+        console_command_printk( p_instance->socket_accepted, "brk del index\n" );
         console_command_printk( p_instance->socket_accepted, "brk list\n" );
     }
     else if( !strcmp( input, "list" ) )
@@ -140,7 +140,7 @@ static void cmd_brk_handler( console_instance_t * p_instance, char * input )
     }
     else if( ( strlen( input ) > 4 ) && !strncmp( input, "del ", 4 ) )
     {
-        uint8_t index = input[4];
+        uint8_t index = input[4] - '0';
         if( index < CPU_MAX_BRKPOINT ) cpu_set_breakpoint( index, 0x0000 );
         curr_instance = p_instance;
     }

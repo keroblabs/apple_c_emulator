@@ -39,6 +39,8 @@ Super+Q (quit). Some desktop environments intercept Super-key shortcuts.
 The legacy debugger and socket DMA listeners are off by default. `--network`
 enables them on `127.0.0.1` at ports 2555 and 15500, respectively. They are
 unauthenticated and should only be used by trusted local clients.
+See the [TCP debugger guide](docs/telnet_debug.md) for commands, response
+formats, and scripting examples.
 
 ## Platform and timing
 
