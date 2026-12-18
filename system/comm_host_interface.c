@@ -13,7 +13,7 @@
 typedef bool_t (*api_rx_check_ptr_t)(void * p_data);
 typedef bool_t (*api_is_open_ptr_t)(void * p_data);
 typedef char (*api_getc_ptr_t)(void * p_data);
-typedef void (*api_putc_ptr_t)(void * p_data, char c);
+typedef int (*api_putc_ptr_t)(void * p_data, uint8_t c);
 typedef uint32_t (*api_accept_ptr_t)(uint32_t handler);
 typedef uint32_t (*api_prepare_ptr_t)(uint32_t param);
 typedef void (*api_close_ptr_t)(void * p_data);
@@ -98,10 +98,10 @@ static char socket_getc_rx(void * p_data)
     return c;
 }
 
-static void socket_putc_tx(void * p_data, char c)
+static int socket_putc_tx(void * p_data, uint8_t c)
 {
     thread_iface_comm_t * comm_data = (thread_iface_comm_t *)p_data;
-    socket_write_data(comm_data->accept_hdl, (uint8_t *)&c, sizeof(c));
+    return socket_try_write(comm_data->accept_hdl, &c, sizeof(c));
 }
 
 static uint32_t socket_accept(uint32_t handler)
@@ -138,9 +138,10 @@ static char local_getc_rx(void * p_data)
     return console_local_read_key();
 }
 
-static void local_putc_tx(void * p_data, char c)
+static int local_putc_tx(void * p_data, uint8_t c)
 {
-    console_local_output(&c, sizeof(c));
+    console_local_output((const char *)&c, sizeof(c));
+    return 1;
 }
 
 static uint32_t local_accept(uint32_t handler)
@@ -205,7 +206,8 @@ static void thread_rx_data(void * param)
             break;
         }
 
-        while (thread_comm->iface_api->api_check_func(thread_comm) == TRUE)
+        while (thread_rx_tx_is_running(thread_comm) &&
+               thread_comm->iface_api->api_check_func(thread_comm) == TRUE)
         {
             buffer_write(&thread_comm->buffer_data, thread_comm->iface_api->api_getc_func(thread_comm));
         }
@@ -226,7 +228,8 @@ static void thread_tx_data(void * param)
             break;
         }
 
-        while (buffer_is_empty(&thread_comm->buffer_data) == FALSE)
+        uint8_t tx_data;
+        while (thread_rx_tx_is_running(thread_comm) && buffer_peek(&thread_comm->buffer_data, &tx_data))
         {
             if (thread_comm->iface_api->api_is_open_func(thread_comm) == FALSE)
             {
@@ -234,8 +237,15 @@ static void thread_tx_data(void * param)
                 break;
             }
 
-            char tx_data = (char)buffer_read(&thread_comm->buffer_data);
-            thread_comm->iface_api->api_putc_func(thread_comm, tx_data);
+            int sent = thread_comm->iface_api->api_putc_func(thread_comm, tx_data);
+            if (sent == 0) break;
+            if (sent < 0)
+            {
+                perror("Writing communication output; stopping transmitter");
+                thread_tx_rx_stop(thread_comm);
+                break;
+            }
+            buffer_read(&thread_comm->buffer_data);
         }
 
         tthread_sleep_ms(10);
@@ -363,17 +373,29 @@ uint32_t comm_interface_buffer_rx(void * p_data, uint8_t * buffer, uint32_t size
     return counter;
 }
 
-void comm_interface_put_tx(void * p_data, uint8_t c)
+bool_t comm_interface_put_tx(void * p_data, uint8_t c)
 {
-    thread_iface_t * thread_iface = (thread_iface_t *)p_data;
-    buffer_write(&thread_iface->tx_thread_data.buffer_data, c);
+    return comm_interface_buffer_tx(p_data, &c, sizeof(c)) == sizeof(c);
 }
 
 uint32_t comm_interface_buffer_tx(void * p_data, const uint8_t * buffer, uint32_t size)
 {
+    if (size == 0) return 0;
+    if (p_data == NULL || buffer == NULL)
+    {
+        fputs("Invalid communication transmit buffer or interface\n", stderr);
+        return INTERFACE_INVALID;
+    }
+
     thread_iface_t * thread_iface = (thread_iface_t *)p_data;
-    buffer_write_buffer(&thread_iface->tx_thread_data.buffer_data, (uint8_t *)buffer, (uint32_t)size);
-    return size;
+    thread_iface_comm_t * tx = &thread_iface->tx_thread_data;
+
+    tthread_mutex_lock(tx->mutex);
+    uint32_t written = tx->is_running
+        ? buffer_try_write_buffer(&tx->buffer_data, buffer, (uint16_t)MIN(size, UINT16_MAX))
+        : INTERFACE_CHECK_FAIL;
+    tthread_mutex_unlock(tx->mutex);
+    return written;
 }
 
 void comm_interface_close(void * p_data)
@@ -381,16 +403,22 @@ void comm_interface_close(void * p_data)
     thread_iface_t * thread_iface = (thread_iface_t *)p_data;
 
     thread_data_t * parent = (thread_data_t *)thread_iface->rx_thread_data.parent;
-    thread_iface_t * thread_search = parent->thread_list;
-    thread_iface_t * prev_thread = NULL;
-
-    parent->iface_api->api_close_func(&thread_iface->rx_thread_data);
-
     thread_tx_rx_stop(&thread_iface->rx_thread_data);
     thread_tx_rx_stop(&thread_iface->tx_thread_data);
 
+#if !defined(UNIX)
+    /* Closing the socket wakes a worker in the legacy blocking backend. */
+    parent->iface_api->api_close_func(&thread_iface->rx_thread_data);
+#endif
     tthread_wait_terminate(thread_iface->rx_thread_data.thread_hdl);
     tthread_wait_terminate(thread_iface->tx_thread_data.thread_hdl);
+#if defined(UNIX)
+    parent->iface_api->api_close_func(&thread_iface->rx_thread_data);
+#endif
+
+    tthread_mutex_lock(parent->accept_mutex);
+    thread_iface_t * thread_search = parent->thread_list;
+    thread_iface_t * prev_thread = NULL;
 
     while (thread_search != NULL)
     {
@@ -412,11 +440,12 @@ void comm_interface_close(void * p_data)
         prev_thread = thread_search;
         thread_search = thread_search->p_next;
     }
+    tthread_mutex_unlock(parent->accept_mutex);
 }
 
 void * comm_interface_open(uint32_t param)
 {
-    thread_data_t * thread_data = (thread_data_t *)malloc(sizeof(thread_data_t));
+    thread_data_t * thread_data = calloc(1, sizeof(*thread_data));
     if (thread_data != NULL)
     {
         thread_data->iface_api = interface_prepare(param, &thread_data->iface_hdl);
@@ -442,7 +471,7 @@ void * comm_interface_open(uint32_t param)
 
 void * comm_interface_connect(uint8_t * ip_addr, uint32_t port)
 {
-    thread_data_t * thread_data = (thread_data_t *)malloc(sizeof(thread_data_t));
+    thread_data_t * thread_data = calloc(1, sizeof(*thread_data));
 
     if (thread_data != NULL)
     {

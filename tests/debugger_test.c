@@ -502,6 +502,48 @@ static void check_trace_commands( void )
     close( fd );
 }
 
+static void check_write_timeout( void )
+{
+    int pair[2], buffer_size = 2048;
+    CHECK( socketpair( AF_UNIX, SOCK_STREAM, 0, pair ) == 0 );
+    CHECK( setsockopt( pair[1], SOL_SOCKET, SO_SNDBUF, &buffer_size, sizeof( buffer_size ) ) == 0 );
+
+    console_init();
+    console_instance_t * session = console_create_instance();
+    CHECK( session != NULL );
+    session->socket_accepted = pair[1];
+    console_add_instance( session );
+    console_select_debugger( session );
+
+    char filler[512];
+    memset( filler, 'x', sizeof( filler ) );
+    size_t filled = 0;
+    for( ;; )
+    {
+        ssize_t count = send( pair[1], filler, sizeof( filler ), MSG_DONTWAIT );
+        if( count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) ) break;
+        CHECK( count > 0 );
+        filled += (size_t)count;
+    }
+    CHECK( filled > 0 );
+    CHECK( console_command_printk( pair[1], "reply\r\n" ) == -1 );
+    CHECK( session->write_failed && session->to_terminate );
+
+    size_t drained = 0;
+    while( drained < filled )
+    {
+        ssize_t count = recv( pair[0], filler, sizeof( filler ), MSG_DONTWAIT );
+        CHECK( count > 0 );
+        drained += (size_t)count;
+    }
+    CHECK( drained == filled );
+    console_set_command_mode( session );
+    console_process();
+    CHECK( console_get_debugger() == NULL );
+    CHECK( recv( pair[0], filler, sizeof( filler ), MSG_DONTWAIT ) == 0 );
+    close( pair[0] );
+}
+
 int main( void )
 {
     CHECK( emulator_platform_init( LCD_WIDTH, LCD_HEIGHT ) );
@@ -509,6 +551,7 @@ int main( void )
     check_pause_and_memory_commands();
     check_trap_commands();
     check_trace_commands();
+    check_write_timeout();
     emulator_platform_shutdown();
     return EXIT_SUCCESS;
 }

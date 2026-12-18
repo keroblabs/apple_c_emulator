@@ -18,6 +18,7 @@ typedef struct _console_instance_t_
 	bool_t command_mode;
 	bool_t carriage_returned;
 	bool_t command_overflow;
+	bool_t write_failed;
     bool_t to_terminate;
     
 	uint16_t telnet_port;

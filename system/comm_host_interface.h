@@ -28,8 +28,15 @@ uint8_t comm_interface_get_rx(void * p_data);
 
 uint32_t comm_interface_buffer_rx(void * p_data, uint8_t * buffer, uint32_t size);
 
-void comm_interface_put_tx(void * p_data, uint8_t c);
+/* TRUE if the byte was queued. FALSE means it was not accepted. */
+bool_t comm_interface_put_tx(void * p_data, uint8_t c);
 
+/*
+ * Return the number of bytes queued without blocking. Retry only the
+ * unaccepted suffix; zero means there is no space now if size is nonzero.
+ * INTERFACE_INVALID means invalid arguments; INTERFACE_CHECK_FAIL means
+ * the transmitter stopped. A queued byte is not a delivery acknowledgment.
+ */
 uint32_t comm_interface_buffer_tx(void * p_data, const uint8_t * buffer, uint32_t size);
 void comm_interface_close(void * p_data);
 

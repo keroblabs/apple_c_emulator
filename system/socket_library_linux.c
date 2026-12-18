@@ -13,6 +13,9 @@
 #include <netdb.h>
 #include <errno.h>
 #include <arpa/inet.h>
+#include <limits.h>
+#include <poll.h>
+#include <time.h>
 
 ///////////////////////////////////////////////////////////////////////////
 
@@ -218,11 +221,81 @@ bool_t socket_is_open(uint32_t socket)
     return FALSE;
 }
 
+static ssize_t socket_send(uint32_t socket, const uint8_t *buffer, uint32_t size)
+{
+    return send(socket, buffer, size, MSG_DONTWAIT | MSG_NOSIGNAL);
+}
+
 int socket_write_data(uint32_t socket, uint8_t *buffer, uint32_t size)
 {
-    ssize_t sent = send(socket, buffer, size, MSG_DONTWAIT | MSG_NOSIGNAL);
+    ssize_t sent = socket_send(socket, buffer, size);
     if (sent < 0) perror("Writing socket data");
     else if ((size_t)sent != size) fputs("Incomplete socket write\n", stderr);
     return (int)sent;
+}
+
+int socket_try_write(uint32_t socket, const uint8_t *buffer, uint32_t size)
+{
+    if (size > INT_MAX)
+    {
+        errno = EMSGSIZE;
+        return -1;
+    }
+
+    ssize_t sent = socket_send(socket, buffer, size);
+    if (sent > 0 || (sent == 0 && size == 0)) return (int)sent;
+    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return 0;
+    if (sent == 0) errno = EPIPE;
+    return -1;
+}
+
+static int monotonic_ms(uint64_t *ms)
+{
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC, &time) != 0) return -1;
+    *ms = (uint64_t)time.tv_sec * 1000u + (uint64_t)time.tv_nsec / 1000000u;
+    return 0;
+}
+
+int socket_write_all(uint32_t socket, const uint8_t *buffer, uint32_t size, uint32_t timeout_ms)
+{
+    if (size == 0) return 0;
+
+    uint64_t now;
+    if (monotonic_ms(&now) != 0) return -1;
+    const uint64_t deadline = now + timeout_ms;
+    uint32_t written = 0;
+    bool_t wait = FALSE;
+    struct pollfd fd = { .fd = (int)socket, .events = POLLOUT };
+
+    for (;;)
+    {
+        if (wait)
+        {
+            int ready = poll(&fd, 1, (int)MIN(deadline - now, (uint64_t)INT_MAX));
+            if (ready < 0 && errno != EINTR) return -1;
+            if (ready > 0 && (fd.revents & (POLLERR | POLLHUP | POLLNVAL)))
+            {
+                errno = (fd.revents & POLLNVAL) ? EBADF : EPIPE;
+                return -1;
+            }
+            wait = ready <= 0 || !(fd.revents & POLLOUT);
+        }
+        else
+        {
+            int sent = socket_try_write(socket, buffer + written, size - written);
+            if (sent < 0) return -1;
+            written += (uint32_t)sent;
+            if (written == size) return (int)written;
+            wait = sent == 0;
+        }
+
+        if (monotonic_ms(&now) != 0) return -1;
+        if (now >= deadline)
+        {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+    }
 }
 #endif

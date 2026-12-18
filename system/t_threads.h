@@ -59,6 +59,7 @@ uint32_t tthread_condition_wait_timeout(void * p_cond, uint32_t timeout_ms);
 void tthread_condition_signal(void * p_cond, uint32_t data);
 
 void tthread_cancel(void * p_thread);
+/* Wait for a worker and release its handle. */
 void tthread_wait_terminate(void * p_thread);
 
 uint32_t mm_threads(void);

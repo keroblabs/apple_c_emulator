@@ -122,4 +122,17 @@ if(BUILD_TESTING)
     target_link_libraries(debugger_test PRIVATE apple_core)
     add_test(NAME debugger_test COMMAND debugger_test)
     set_tests_properties(debugger_test PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy" TIMEOUT 10)
+
+    find_package(Threads REQUIRED)
+    add_executable(socket_tx_test
+        tests/socket_tx_test.c
+        system/buffer.c
+        system/comm_host_interface.c
+        system/console_local_linux.c
+        system/t_threads_linux.c
+    )
+    target_link_libraries(socket_tx_test PRIVATE apple_core Threads::Threads)
+    target_link_options(socket_tx_test PRIVATE -Wl,--wrap=socket_listen_port -Wl,--wrap=socket_try_write)
+    add_test(NAME socket_tx_test COMMAND socket_tx_test)
+    set_tests_properties(socket_tx_test PROPERTIES TIMEOUT 10)
 endif()

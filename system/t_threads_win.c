@@ -69,7 +69,6 @@ static void * _tthread_entry_point(void * args)
     }
     
     thread_cnt--;
-    MFREE(new_thread);
 
     return NULL;
 }
@@ -148,7 +147,17 @@ void tthread_cancel(void * p_thread)
 void tthread_wait_terminate(void * p_thread)
 {
     tthread_data_t * thread = (tthread_data_t *)p_thread;
-    WaitForSingleObject(thread->thread, INFINITE);
+    if (thread == NULL) return;
+
+    if (WaitForSingleObject(thread->thread, INFINITE) != WAIT_OBJECT_0)
+    {
+        fprintf(stderr, "Joining communication worker: %lu\n", GetLastError());
+        return;
+    }
+
+    CloseHandle(thread->thread);
+    DeleteCriticalSection(&thread->thread_mutex);
+    MFREE(thread);
 }
 
 void tthread_set_running(void * p_thread, bool_t state)

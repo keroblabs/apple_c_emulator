@@ -2,6 +2,8 @@
 #include <stdlib.h>
 
 #ifdef USE_WINDOWS
+#include <errno.h>
+#include <limits.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
@@ -227,5 +229,25 @@ int socket_write_data(uint32_t socket, uint8_t *buffer, uint32_t size)
     size = send(socket, (char*)buffer, size, 0);
     //printf("OUT %d\r\n", size);
     return (int)size;
+}
+
+int socket_try_write(uint32_t socket, const uint8_t *buffer, uint32_t size)
+{
+    if (size > INT_MAX)
+    {
+        errno = EMSGSIZE;
+        return -1;
+    }
+
+    int sent = send(socket, (const char *)buffer, (int)size, 0);
+    if (sent > 0 || (sent == 0 && size == 0)) return sent;
+    if (sent == SOCKET_ERROR)
+    {
+        int error = WSAGetLastError();
+        if (error == WSAEWOULDBLOCK || error == WSAEINTR) return 0;
+        errno = error == WSAECONNRESET ? ECONNRESET : EIO;
+    }
+    else errno = EPIPE;
+    return -1;
 }
 #endif

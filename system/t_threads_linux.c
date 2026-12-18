@@ -1,6 +1,7 @@
 #include "t_threads.h"
 #ifdef UNIX
 #include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <signal.h>
 #include <unistd.h>
@@ -32,7 +33,6 @@ typedef struct _tthread_condition_t
 typedef struct _tthread_mutex_t
 {
     pthread_mutex_t mutex;
-    uint8_t count;
 
 } tthread_mutex_t;
 
@@ -54,7 +54,7 @@ typedef struct _tthread_data_t
 
 ////////////////////////////////////////////////////////////////////////
 
-static uint32_t thread_cnt = 0;
+static _Atomic uint32_t thread_cnt = 0;
 
 ////////////////////////////////////////////////////////////////////////
 
@@ -77,7 +77,6 @@ static void * _tthread_entry_point(void * args)
     }
     
     thread_cnt--;
-    MFREE(new_thread);
 
     return NULL;
 }
@@ -144,7 +143,17 @@ void tthread_cancel(void * p_thread)
 void tthread_wait_terminate(void * p_thread)
 {
     tthread_data_t * thread = (tthread_data_t *)p_thread;
-    pthread_join(thread->thread, NULL);
+    if (thread == NULL) return;
+
+    int error = pthread_join(thread->thread, NULL);
+    if (error != 0)
+    {
+        fprintf(stderr, "Joining communication worker: %s\n", strerror(error));
+        return;
+    }
+
+    pthread_mutex_destroy(&thread->thread_mutex);
+    MFREE(thread);
 }
 
 void tthread_set_running(void * p_thread, bool_t state)
@@ -217,7 +226,6 @@ void * tthread_mutex_init(void)
     memset(mutex, 0x00, sizeof(tthread_mutex_t));
     
     pthread_mutex_init(&mutex->mutex, NULL);
-    pthread_mutex_unlock(&mutex->mutex);
 
     return mutex;
 }
@@ -225,14 +233,12 @@ void * tthread_mutex_init(void)
 void tthread_mutex_lock(void * p_mutex)
 {
     tthread_mutex_t * mutex = (tthread_mutex_t *)p_mutex;
-    mutex->count++;
     pthread_mutex_lock(&mutex->mutex);
 }
 
 void tthread_mutex_unlock(void * p_mutex)
 {
     tthread_mutex_t * mutex = (tthread_mutex_t *)p_mutex;
-    mutex->count--;
     pthread_mutex_unlock(&mutex->mutex);
 }
 

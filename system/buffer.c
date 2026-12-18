@@ -64,6 +64,13 @@ static void buffer_write_internal(buffer_data_t * buffer_data, uint8_t in_data)
 	if (buffer_data->pointer_out == buffer_data->size) buffer_data->pointer_out = 0;
 }
 
+static bool_t buffer_is_full_internal(const buffer_data_t * buffer_data)
+{
+    uint16_t next = buffer_data->pointer_in + 1;
+    if (next == buffer_data->size) next = 0;
+    return buffer_data->size == 0 || next == buffer_data->pointer_out;
+}
+
 void buffer_write(buffer_data_t * buffer_data, uint8_t in_data)
 {
     tthread_mutex_lock(buffer_data->mutex);
@@ -80,6 +87,15 @@ uint8_t buffer_read(buffer_data_t * buffer_data)
     tthread_mutex_unlock(buffer_data->mutex);
 
     return ret;
+}
+
+bool_t buffer_peek(buffer_data_t * buffer_data, uint8_t * out_data)
+{
+    tthread_mutex_lock(buffer_data->mutex);
+    bool_t has_data = buffer_data->pointer_in != buffer_data->pointer_out;
+    if (has_data) *out_data = buffer_data->buffer[buffer_data->pointer_out];
+    tthread_mutex_unlock(buffer_data->mutex);
+    return has_data;
 }
 
 void buffer_write_pointer(buffer_data_t * buffer_data, void * p_pointer)
@@ -112,6 +128,16 @@ void buffer_write_buffer(buffer_data_t * buffer_data, uint8_t * in_data, uint16_
 	}
     
     tthread_mutex_unlock(buffer_data->mutex);
+}
+
+uint16_t buffer_try_write_buffer(buffer_data_t * buffer_data, const uint8_t * in_data, uint16_t size)
+{
+    uint16_t written = 0;
+    tthread_mutex_lock(buffer_data->mutex);
+    while (written < size && !buffer_is_full_internal(buffer_data))
+        buffer_write_internal(buffer_data, in_data[written++]);
+    tthread_mutex_unlock(buffer_data->mutex);
+    return written;
 }
 
 uint16_t buffer_read_buffer(buffer_data_t * buffer_data, uint8_t * out_data, uint16_t size)
@@ -170,12 +196,7 @@ bool_t buffer_is_full(buffer_data_t * buffer_data)
 	
     tthread_mutex_lock(buffer_data->mutex);
     
-    // input is just before output
-	if (buffer_data->pointer_in == (buffer_data->pointer_out - 1)) ret = TRUE;
-
-    // input is in the tail, and output is in the head
-	else if ((buffer_data->pointer_in == (buffer_data->size - 1)) &&
-             (buffer_data->pointer_out == 0)) ret = TRUE;
+    ret = buffer_is_full_internal(buffer_data);
 
     tthread_mutex_unlock(buffer_data->mutex);
 

@@ -52,9 +52,12 @@ Send one command at a time; don't pipeline execution commands. In particular:
   alone does **not** stop or resume the CPU. Don't send it into a normal
   command prompt.
 - Make reads time-bounded and preserve bytes past each prompt for the next
-  response. The socket output is nonblocking and has no retry or loss
-  detection. Keep memory and verbose trace requests small, verify output
-  before using it, and don't blindly resend execution commands after a timeout.
+  response. The server retries unsent output for up to 50 ms per write. A
+  timeout or write error disconnects that client instead of sending a prompt
+  after a partial reply. Treat EOF before the expected prompt as an incomplete
+  response; do not blindly resend execution commands after a timeout. Drain
+  verbose trace output promptly so the emulator does not have to wait for the
+  socket.
 
 ## Command reference
 

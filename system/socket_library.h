@@ -27,10 +27,14 @@ uint32_t socket_connect_addr(uint8_t * ip_addr, uint16_t port);
 uint32_t socket_listen_port(uint16_t port);
 #if defined(UNIX)
 uint32_t socket_listen_local_port(uint16_t port);
+/* Complete a write within the deadline, or return -1. A failure may follow a partial send. */
+int socket_write_all(uint32_t socket, const uint8_t *buffer, uint32_t size, uint32_t timeout_ms);
 #endif
 
 int socket_read_data(uint32_t socket, uint8_t *buffer, uint32_t max_size);
 int socket_write_data(uint32_t socket, uint8_t *buffer, uint32_t size);
+/* Return the bytes accepted, 0 to retry later, or -1 on a terminal error. */
+int socket_try_write(uint32_t socket, const uint8_t *buffer, uint32_t size);
 bool_t socket_is_open(uint32_t socket);
 
 void socket_close_port(uint32_t socket);

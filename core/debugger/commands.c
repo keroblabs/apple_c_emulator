@@ -12,6 +12,7 @@
 #define CONSOLE_STACK_SIZE              1024
 #define SOCKET_LISTEN_TIME_INTERVAL     1024
 #define CONSOLE_OUTPUT_SIZE             1024
+#define CONSOLE_WRITE_TIMEOUT_MS        50
 
 ////////////////////////////////////////////////////////////////////
 
@@ -132,7 +133,7 @@ void console_local_process( console_instance_t * p_instance )
 #endif
         // receive data
         
-		while( socket_read_data( p_instance->socket_accepted, (uint8_t *)&rx_byte, 1 ) > 0 )
+		while( !p_instance->write_failed && socket_read_data( p_instance->socket_accepted, (uint8_t *)&rx_byte, 1 ) > 0 )
 		{
 			if( p_instance->command_mode == FALSE )
 			{
@@ -151,7 +152,7 @@ void console_local_process( console_instance_t * p_instance )
                 {
 					if( p_instance->carriage_returned == FALSE )
 					{
-						console_command_printk( p_instance->socket_accepted, "\r\n" );
+						if( console_command_printk( p_instance->socket_accepted, "\r\n" ) < 0 ) return;
 						if( p_instance->command_overflow )
 						{
 							p_instance->command_pointer = 0;
@@ -217,6 +218,37 @@ static int format_output( char * output, const char * fmt, va_list args )
     return length;
 }
 
+static int console_write( console_instance_t * p_instance, const char * output, int length )
+{
+    if( p_instance->write_failed ) return -1;
+
+    int sent = socket_write_all( p_instance->socket_accepted, (const uint8_t *)output,
+                                 (uint32_t)length, CONSOLE_WRITE_TIMEOUT_MS );
+    if( sent < 0 )
+    {
+        perror( "Writing debugger output; disconnecting client" );
+        p_instance->write_failed = TRUE;
+        p_instance->to_terminate = TRUE;
+    }
+    return sent;
+}
+
+static int console_broadcast( const char * output, int length, bool_t only_outside_command_mode )
+{
+    if( length < 0 ) return length;
+
+    int result = length;
+    for( console_instance_t * p = instance_list; p != NULL; p = p->p_next )
+    {
+        if( p->telnet_port == 0 && (!only_outside_command_mode || !p->command_mode) &&
+            console_write( p, output, length ) < 0 )
+        {
+            result = -1;
+        }
+    }
+    return result;
+}
+
 int console_command_printk( int socket, const char *fmt, ... )
 {
 	char output[CONSOLE_OUTPUT_SIZE];
@@ -229,7 +261,13 @@ int console_command_printk( int socket, const char *fmt, ... )
 	va_end(args);	
 
     if( printed_len < 0 ) return printed_len;
-    return socket_write_data( socket, (uint8_t *)output, printed_len );
+    for( console_instance_t * p = instance_list; p != NULL; p = p->p_next )
+    {
+        if( p->telnet_port == 0 && p->socket_accepted == socket )
+            return console_write( p, output, printed_len );
+    }
+    fputs( "Cannot write debugger output to an unattached connection\n", stderr );
+    return -1;
 }
 
 int console_printk( const char *fmt, ... )
@@ -237,24 +275,13 @@ int console_printk( const char *fmt, ... )
 	char output[CONSOLE_OUTPUT_SIZE];
 	va_list args;	
 	int printed_len;
-	console_instance_t * p_instance;
     
 	/* Emit the output into the temporary buffer */ 
 	va_start(args, fmt);	
 	printed_len = format_output( output, fmt, args );
 	va_end(args);	
 
-	if( printed_len < 0 ) return printed_len;
-	p_instance = instance_list;
-
-	while( p_instance != NULL )
-	{
-		if( p_instance->telnet_port == 0 )
-			socket_write_data( p_instance->socket_accepted, (uint8_t *)output, printed_len );
-		p_instance = p_instance->p_next;
-	}
-
-	return printed_len;
+	return console_broadcast( output, printed_len, FALSE );
 }
 
 int console_flaged_printk( const char *fmt, ... )
@@ -262,26 +289,13 @@ int console_flaged_printk( const char *fmt, ... )
 	char output[CONSOLE_OUTPUT_SIZE];
 	va_list args;	
 	int printed_len;
-	console_instance_t * p_instance;
 
 	/* Emit the output into the temporary buffer */ 
 	va_start(args, fmt);	
 	printed_len = format_output( output, fmt, args );
 	va_end(args);	
 
-	if( printed_len < 0 ) return printed_len;
-	p_instance = instance_list;
-
-	while( p_instance != NULL )
-	{
-		if( p_instance->telnet_port == 0 && p_instance->command_mode == FALSE )
-		{
-			socket_write_data( p_instance->socket_accepted, (uint8_t *)output, printed_len );
-		}
-		p_instance = p_instance->p_next;
-	}
-
-	return printed_len;
+	return console_broadcast( output, printed_len, TRUE );
 }
 
 void console_process( void )
@@ -362,9 +376,8 @@ console_instance_t * console_accept_telnet( console_instance_t * p_instance )
 		new_instance->echo_mode = FALSE;
 
 		// by default telnet starts in command mode
-		console_set_command_mode( new_instance );
-
 		console_add_instance( new_instance );
+		console_set_command_mode( new_instance );
 		return new_instance;
 	}
 
