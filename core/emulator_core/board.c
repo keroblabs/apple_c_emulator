@@ -151,6 +151,7 @@ loop_hdl_t board_hook_loop( loop_hdl_t new_hook )
 
 void board_reset( void )
 {
+	disc_drive_reset();
 	cpu_reset();
 	sw_switch_reset();
 }

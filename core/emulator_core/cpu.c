@@ -69,6 +69,7 @@ static bool_t flagz;
 static uint16_t temp;
 static uint16_t val;
 static uint32_t cycles;
+static bool_t indexed_page_crossed;
 static uint16_t brkpoint_list[CPU_MAX_BRKPOINT];
 static regsrec_t regs;
 
@@ -92,6 +93,19 @@ static INLINE uint16_t cpu_read_16(uint16_t addr)
 static INLINE void cpu_write_8(uint16_t addr, uint8_t data)
 {
     ram_ctrl_write_8( addr, data );
+}
+
+static INLINE uint16_t cpu_indexed_address( uint16_t base, uint8_t index )
+{
+    uint16_t address = base + index;
+    indexed_page_crossed = (base ^ address) >= 0x100u;
+    return address;
+}
+
+static INLINE uint8_t cpu_read_operand( void )
+{
+    cycles += indexed_page_crossed;
+    return cpu_read_8( addr );
 }
 
 //////////////////////////////////////////////////////////////////////////////////////
@@ -204,6 +218,7 @@ uint32_t cpu_execute( void )
         opcode = cpu_fetch_8( regs.pc );
         
         addr = 0;
+        indexed_page_crossed = FALSE;
         disasm_pc = prev_pc = regs.pc;
 		regs.pc++;
 
@@ -251,6 +266,7 @@ uint32_t cpu_execute( void )
 
     if( cpu_halt == FALSE )
 	{
+        uint32_t instruction_cycles = cycles;
 		if( !regs.stp ) 
 		{        
             // If STP, then no IRQ or NMI allowed
@@ -287,6 +303,10 @@ uint32_t cpu_execute( void )
             }
 		}
 	
+        uint32_t interrupt_cycles = cycles - instruction_cycles;
+        total_of_cycles += interrupt_cycles;
+        benchmark_cycles += interrupt_cycles;
+        if( !turbo_mode ) cpu_cycle_counter += interrupt_cycles;
 		EF_TO_AF;								// put flags back in regs.ps
 	}
 
@@ -329,6 +349,11 @@ bool_t cpu_get_halt( void )
 uint16_t cpu_get_pc( void )
 {
     return prev_pc;
+}
+
+uint32_t cpu_get_total_cycles( void )
+{
+    return total_of_cycles;
 }
 
 void cpu_break_step( bool_t state )

@@ -68,6 +68,7 @@ uint32_t cpu_get_performance( void );
 uint32_t cpu_get_run_period( void );
 
 uint16_t cpu_get_pc( void );
+uint32_t cpu_get_total_cycles( void );
 
 void cpu_dump_regs( dump_hdl_t dump_hdl );
 

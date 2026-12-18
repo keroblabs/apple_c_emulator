@@ -45,7 +45,7 @@ function(stage_images directory)
     foreach(asset IN LISTS image_assets)
         configure_file("core/images/${asset}" "${directory}/${asset}" COPYONLY)
     endforeach()
-    file(MAKE_DIRECTORY "${directory}/inbox" "${directory}/hdd" "${directory}/printer")
+    file(MAKE_DIRECTORY "${directory}/disks" "${directory}/inbox" "${directory}/hdd" "${directory}/printer")
 endfunction()
 
 stage_images("${images_dir}")
@@ -112,4 +112,9 @@ if(BUILD_TESTING)
         FAIL_REGULAR_EXPRESSION "Syntax error;Label already defined error"
         TIMEOUT 10
     )
+
+    add_executable(floppy_write_test tests/floppy_write_test.c)
+    target_link_libraries(floppy_write_test PRIVATE apple_core)
+    add_test(NAME floppy_write_test COMMAND floppy_write_test "${test_images_dir}/fw")
+    set_tests_properties(floppy_write_test PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy" TIMEOUT 10)
 endif()

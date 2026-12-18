@@ -10,6 +10,7 @@
 #include "system_timer.h"
 #include "socket_dma.h"
 #include "apl_emulator.h"
+#include "disc_drive.h"
 #include "commands.h"
 #include "cmd_default.h"
 #include "cmd_brkpoint.h"
@@ -68,6 +69,7 @@ int main( int argc, char ** argv )
         board_execute();
     }
 
+    disc_drive_reset();
     emulator_platform_shutdown();
     return EXIT_SUCCESS;
 }

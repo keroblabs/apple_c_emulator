@@ -19,10 +19,16 @@ No boot disks are included. The default drives look for:
 
 | Drive | Path relative to the images directory |
 |---|---|
-| Floppy 1 | `inbox/GeoCalc v2.1 disk 1A.dsk` |
+| Floppy 1 | `disks/prodos.dsk` |
 | Floppy 2 | `inbox/GeoCalc v2.1 disk 1B.dsk` |
 | Hard disk 1 | `hdd/hdd_01.bin` |
 | Hard disk 2 | `hdd/hdd_geos.bin` |
+
+Disk II writes are supported on writable 140 KiB sector images (35 tracks,
+16 sectors per track). The emulator updates only complete, checksum-valid
+sectors and replaces the image file atomically. Use a copy of important
+images and do not open the same image for writing in multiple programs.
+Raw bitstream formats and copy-protection layouts are not supported.
 
 Close the SDL window to exit. Left and right Alt are the Open Apple and
 Closed Apple buttons. The mouse drives the paddles and, when enabled by
@@ -46,7 +52,7 @@ deadlines from [system_timer.h](system/system_timer.h). The old
 [timer.c](system/timer.c)/[timer.h](system/timer.h) implementation is deprecated
 and is not linked into the emulator.
 
-Run the headless SDL smoke test with:
+Run the headless SDL smoke test and floppy-write regression test with:
 
 ```sh
 (cd build && ctest --output-on-failure)

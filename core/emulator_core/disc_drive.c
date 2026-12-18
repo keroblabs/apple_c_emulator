@@ -8,26 +8,19 @@
 
 //////////////////////////////////////////////////////////////////////////////////////
 
-//#define ENABLE_TURBO
-
 #define DRIVES					            2
-#define TRACKS					            35
-#define UNUSED_DISC_INFO                    0xFF
+#define TRACK_BUFFER_SIZE                   ( FLOPPY_SECTORS_PER_TRACK * FLOPPY_SECTOR_SIZE )
+#define NIBBLES_PER_SECTOR                  343
+#define TRACK_LEAD_IN                       48
+#define ADDRESS_FIELD_SIZE                  14
+#define DATA_FIELD_OFFSET                   ( ADDRESS_FIELD_SIZE + 6 )
+#define SECTOR_RECORD_SIZE                  ( DATA_FIELD_OFFSET + 3 + NIBBLES_PER_SECTOR + 3 + 27 )
+#define NO_SECTOR                           UINT8_MAX
 
-#ifndef MAX
-#define MAX(a,b)				            ( ( a > b ) ? a : b )
-#endif
-
-#ifndef MIN
-#define MIN(a,b)				            ( ( a > b ) ? b : a )
-#endif
-
-#define VOLUME 								0xFE
-#define IMAGETYPES 							7
-//#define  MAX_PATH							2		55
-
-#define TRACK_BUFFER_SIZE					4096
-#define NIBBLIZED_BUFFER_SIZE  				7168
+#define BIT_CYCLES                          4
+#define BYTE_CYCLES                         ( 8 * BIT_CYCLES )
+#define MAX_FIELD_BYTE_GAP                  ( 11 * BIT_CYCLES )
+#define ADDRESS_WRITE_WINDOW                ( SECTOR_RECORD_SIZE * BYTE_CYCLES )
 
 #define ADDVALUE(a) 						value = (value << 2) |        \
                             						(((a) & 0x01) << 1) | \
@@ -50,7 +43,6 @@
 typedef struct _disc_info_t
 {
 	bool_t track_ready;
-	bool_t write_pending;
 
 	uint8_t step_phase;
 	uint8_t curr_phase;
@@ -58,31 +50,34 @@ typedef struct _disc_info_t
 
     char curr_hdl[256];
 
-    uint16_t cache_nibble_size;
-    uint32_t cache_block;
 	uint32_t curr_block;
 	uint32_t data_offset;
 	uint32_t block_size;
-	uint32_t block_cnt;
+    uint8_t read_sector;
+    uint32_t address_cycle;
 
-    uint8_t write_mode;
-    uint8_t latch_data;
-    bool_t  motor_state;
-
-    uint8_t disc_block_buffer[ DISC_DATA_BUFFER_SIZE ];
-    uint8_t track_buffer[8192];
+    uint8_t track_buffer[TRACK_LEAD_IN + FLOPPY_SECTORS_PER_TRACK * SECTOR_RECORD_SIZE];
 
 } disc_info_t;
 
 //////////////////////////////////////////////////////////////////////////////////////
 
-static uint8_t DiskControlStepper( uint8_t address, uint8_t data );
-static uint8_t DiskControlMotor( uint8_t address, uint8_t data );
-static uint8_t DiskEnable( uint8_t address, uint8_t data );
-static uint8_t DiskReadWrite( uint8_t address, uint8_t data );
-static uint8_t DiskSetLatchValue( uint8_t address, uint8_t data );
-static uint8_t DiskSetReadMode( uint8_t address, uint8_t data );
-static uint8_t DiskSetWriteMode( uint8_t address, uint8_t data );
+typedef enum
+{
+    WRITE_GAP,
+    WRITE_ADDRESS,
+    WRITE_DATA,
+} write_field_t;
+
+typedef struct
+{
+    bool_t enabled, latched, shifting, started, reported;
+    uint8_t latch, shift_byte, sector;
+    uint32_t shift_cycle, address_cycle, prologue;
+    write_field_t field;
+    size_t length;
+    uint8_t record[NIBBLES_PER_SECTOR + 3];
+} disc_write_t;
 
 //////////////////////////////////////////////////////////////////////////////////////
 
@@ -118,46 +113,24 @@ const static uint8_t diskbyte[ 0x40 ] =
 	0xF7, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF
 };
 
-const static uint8_t sectornumber[ 3 ][ 0x10 ] = 
+const static uint8_t sectornumber[][FLOPPY_SECTORS_PER_TRACK] =
 {
 	{	0x00, 0x08, 0x01, 0x09, 0x02, 0x0A, 0x03, 0x0B,
 		0x04, 0x0C, 0x05, 0x0D, 0x06, 0x0E, 0x07, 0x0F },
 		
 	{	0x00, 0x07, 0x0E, 0x06, 0x0D, 0x05, 0x0C, 0x04,
 		0x0B, 0x03, 0x0A, 0x02, 0x09, 0x01, 0x08, 0x0F },
-		
-	{	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
-};
-
-const static io_addr_t handle_list[] =
-{
-	DiskControlStepper,
-	DiskControlStepper,
-	DiskControlStepper,
-	DiskControlStepper,
-	DiskControlStepper,
-	DiskControlStepper,
-	DiskControlStepper,
-	DiskControlStepper,
-	DiskControlMotor,
-	DiskControlMotor,
-	DiskEnable,
-	DiskEnable,
-	DiskReadWrite,
-	DiskSetLatchValue,
-	DiskSetReadMode,
-	DiskSetWriteMode,
 };
 
 //////////////////////////////////////////////////////////////////////////////////////
 
-static uint8_t sixbitbyte[0x80];
+static uint8_t sixbitbyte[256];
 
 static uint8_t curr_drive;
 static disc_info_t disc_info[DRIVES];
 
-static board_data_t * board;
+static bool_t motor_on, q6_high, q7_high;
+static disc_write_t writer;
 
 static loop_hdl_t local_loop;
 static co_proc_hdl_t local_co_proc;
@@ -168,29 +141,17 @@ static uint8_t nibble_buffer2[512];
 
 //////////////////////////////////////////////////////////////////////////////////////
 
-static uint8_t disc_local_loop( uint32_t cycles )
-{
-	if( system_timer_deadline_reached( disc_led_deadline_us ) )
-	{
-		disc_led_deadline_us = SYSTEM_TIMER_DISARMED;
-		led_show( LED_ID_DISC_D1, FALSE );
-		led_show( LED_ID_DISC_D2, FALSE );
-	}
-
-	return local_loop( cycles );
-}
-
 static void gen_sixbit_table( void )
 {
 	// GENERATE A TABLE FOR CONVERTING
 	// DISK BYTES BACK INTO 6-BIT BYTES
 	int loop = 0;
 
-	memset( sixbitbyte, 0x00, sizeof( sixbitbyte ) );
+	memset( sixbitbyte, 0xff, sizeof( sixbitbyte ) );
 
 	while (loop < 0x40) 
 	{
-		sixbitbyte[diskbyte[loop]-0x80] = loop << 2;
+		sixbitbyte[diskbyte[loop]] = loop << 2;
 		loop++;
 	}
 }
@@ -262,34 +223,17 @@ static void encode_62( uint8_t * input_byte, uint8_t * output_nibble )
 	}
 }
 
-static void decode_62( uint8_t * input_nibble, uint8_t * output_byte )
+static bool_t decode_62( const uint8_t * input_nibble, uint8_t * output_byte )
 {
-	// CONVERT THE DISK BYTES BACK INTO 6-BIT BYTES
-	{
-		uint8_t * sourceptr = input_nibble;
-		uint8_t * resultptr = nibble_buffer2;
-
-		int    loop      = 343;
-
-		while (loop--)
-		{
-			*(resultptr++) = sixbitbyte[*(sourceptr++) & 0x7F];
-		}
-	}
-
-	// EXCLUSIVE-OR THE ENTIRE DATA BLOCK WITH ITSELF OFFSET BY ONE BYTE
-	// TO UNDO THE EFFECTS OF THE CHECKSUMMING PROCESS
-	{
-		uint8_t   savedval  = 0;
-		uint8_t * sourceptr = nibble_buffer2;
-		uint8_t * resultptr = nibble_buffer1;
-		int    loop      = 342;
-		while (loop--) 
-		{
-			*resultptr = savedval ^ *(sourceptr++);
-			savedval = *(resultptr++);
-		}
-	}
+    uint8_t checksum = 0;
+    for( size_t index = 0; index < NIBBLES_PER_SECTOR - 1; index++ )
+    {
+        uint8_t code = sixbitbyte[input_nibble[index]];
+        if( code == 0xff ) return FALSE;
+        checksum ^= code;
+        nibble_buffer1[index] = checksum;
+    }
+    if( sixbitbyte[input_nibble[NIBBLES_PER_SECTOR - 1]] != checksum ) return FALSE;
 
 	// CONVERT THE 342 6-BIT BYTES INTO 256 8-BIT BYTES
 	{
@@ -318,6 +262,7 @@ static void decode_62( uint8_t * input_nibble, uint8_t * output_byte )
 			lowbitsptr++;
 		}
 	}
+    return TRUE;
 }
 
 static uint32_t nibblize_track( uint8_t * input, uint8_t * output, uint8_t sector_order, uint32_t track )
@@ -330,9 +275,9 @@ static uint32_t nibblize_track( uint8_t * input, uint8_t * output, uint8_t secto
 	sector = 0;
     
 	// WRITE GAP ONE, WHICH CONTAINS 48 SELF-SYNC BYTES
-	for( loop = 0; loop < 48; loop++ ) *(imageptr++) = 0xFF;
+	for( loop = 0; loop < TRACK_LEAD_IN; loop++ ) *(imageptr++) = 0xFF;
 
-	while (sector < 16) 
+	while (sector < FLOPPY_SECTORS_PER_TRACK)
 	{
 		// WRITE THE ADDRESS FIELD, WHICH CONTAINS:
 		//   - PROLOGUE (D5AA96)
@@ -371,7 +316,7 @@ static uint32_t nibblize_track( uint8_t * input, uint8_t * output, uint8_t secto
 
 		sector_index = sectornumber[sector_order][sector] << 8;
 		encode_62( &input[ sector_index ], imageptr );
-		imageptr += 343;
+		imageptr += NIBBLES_PER_SECTOR;
 
 		*(imageptr++) = 0xDE;
 		*(imageptr++) = 0xAA;
@@ -386,336 +331,315 @@ static uint32_t nibblize_track( uint8_t * input, uint8_t * output, uint8_t secto
 	return ( ( uint32_t )( imageptr - output ) );
 }
 
-static void denibblize_track( uint8_t * input, uint8_t * output, uint8_t sector_order, uint32_t input_size )
+static bool_t read_track( disc_info_t * drive )
 {
-    uint32_t offset    = 0;
-    int partsleft = 33;
-    int sector    = 0;
+    uint8_t data[TRACK_BUFFER_SIZE];
+    if( board_disc_image_access( drive->curr_hdl, Disc_Mode_Read, drive->curr_block * TRACK_BUFFER_SIZE,
+                                data, sizeof( data ) ) != sizeof( data ) ) return FALSE;
 
-	while (partsleft--) 
-	{
-		uint8_t byteval[3] = {0,0,0};
-		int  bytenum    = 0;
-		int  loop       = input_size;
-
-		while ((loop--) && (bytenum < 3)) 
-		{
-			if (bytenum)
-			{
-				byteval[bytenum++] = input[offset++];
-			}
-			else if (input[offset++] == 0xD5)
-			{
-				bytenum = 1;
-			}
-
-			if (offset >= input_size)
-			{
-				offset = 0;
-			}
-		}
-		if ((bytenum == 3) && (byteval[1] = 0xAA)) 
-		{
-			uint8_t * nibble_sector;
-			uint8_t * byte_sector;
-
-			nibble_sector = &input[ offset ];
-
-			if (byteval[2] == 0x96)
-			{
-				sector = ((nibble_sector[4] & 0x55) << 1) | (nibble_sector[5] & 0x55);
-			}
-			else if (byteval[2] == 0xAD) 
-			{
-				byte_sector = &output[sectornumber[sector_order][sector]];
-				decode_62( nibble_sector, byte_sector );
-				sector = 0;
-			}
-		}
-	}
+    drive->block_size = nibblize_track( data, drive->track_buffer, drive->sector_order, drive->curr_block );
+    drive->data_offset = TRACK_LEAD_IN + 2;
+    drive->track_ready = TRUE;
+    return TRUE;
 }
 
-static uint16_t ReadTrack( disc_info_t * p_info, uint16_t track, uint8_t * buffer )
+static uint8_t read_nibble( disc_info_t * drive, uint32_t now )
 {
-	uint16_t nibble_size;
+    if( !drive->track_ready && !read_track( drive ) ) return 0xff;
 
-    if( p_info->cache_block != p_info->curr_block )
+    /* Bind a data-only write to the generated address just read by RWTS. */
+    uint32_t offset = drive->data_offset;
+    if( offset >= TRACK_LEAD_IN )
     {
-        if( board_disc_image_access( p_info->curr_hdl, Disc_Mode_Read, p_info->curr_block << 12, p_info->disc_block_buffer, TRACK_BUFFER_SIZE ) < TRACK_BUFFER_SIZE )
+        uint32_t in_record = (offset - TRACK_LEAD_IN) % SECTOR_RECORD_SIZE;
+        if( in_record == ADDRESS_FIELD_SIZE - 4 )
         {
-            return 0;
+            drive->read_sector = (offset - TRACK_LEAD_IN) / SECTOR_RECORD_SIZE;
+            drive->address_cycle = now;
         }
-
-        p_info->cache_block = p_info->curr_block;
-        p_info->cache_nibble_size = nibblize_track( p_info->disc_block_buffer, p_info->track_buffer, p_info->sector_order, track );
-    }
-
-    nibble_size = p_info->cache_nibble_size;
-
-	return nibble_size;
-}
-
-static void WriteTrack( disc_info_t * p_info, uint16_t track, uint8_t * buffer )
-{
-	denibblize_track( p_info->track_buffer, p_info->disc_block_buffer, p_info->sector_order, p_info->block_size );
-
-    board_disc_image_access( p_info->curr_hdl, Disc_Mode_Write, p_info->curr_block << 12, p_info->disc_block_buffer, TRACK_BUFFER_SIZE );
-}
-
-static uint16_t get_rand( void )
-{
-	return( 0 );
-}
-
-static uint8_t get_rand_data( uint8_t highbit )
-{
-	static const uint8_t retval[16] = 
-	{
-		0x00,0x2D,0x2D,0x30,0x30,0x32,0x32,0x34,
-		0x35,0x39,0x43,0x43,0x43,0x60,0x7F,0x7F
-	};
-	
-	uint8_t r = ( uint8_t )( get_rand() & 0xFF );
-	
- 	if( r <= 170 ) return( 0x20 | ( highbit ? 0x80 : 0 ) );
-	else return( retval[ r & 15 ] | ( highbit ? 0x80 : 0 ) );
-}
-
-static void set_disc_slot( uint8_t drive, uint8_t sector_order, char * disc )
-{
-    disc_info_t * p_info = &disc_info[drive];
-    
-    memset( p_info, 0x00, sizeof( disc_info_t ) );
-    
-    p_info->sector_order = sector_order;
-    p_info->cache_block  = 0xFF;
-
-    strcpy( p_info->curr_hdl, disc );
-}
-
-static uint8_t DiskControlStepper( uint8_t address, uint8_t data )
-{
-	int phase     = ( address >> 1 ) & 3;
-	int phase_bit = ( 1 << phase );
-	int direction = 0;
-
-    #ifdef ENABLE_TURBO
-	cpu_boost();
-    #endif
-    
-    disc_info_t * p_info = &disc_info[curr_drive];
-    if( p_info == NULL ) return 0;
-
-	// update the magnet states
-	if( address & 1 )
-	{
-		// phase on
-		p_info->step_phase |= phase_bit;
-	}
-	else
-	{
-		// phase off
-		p_info->step_phase &= ~phase_bit;
-	}
-
-	// check for any stepping effect from a magnet
-	// - move only when the magnet opposite the cog is off
-	// - move in the direction of an adjacent magnet if one is on
-	// - do not move if both adjacent magnets are on
-	// momentum and timing are not accounted for ... maybe one day!
-	if ((p_info->step_phase & (1 << p_info->curr_phase)) == 0)
-	{
-		if (p_info->step_phase & (1 << ((p_info->curr_phase + 1) & 3)))
-			direction += 1;
-		
-		if (p_info->step_phase & (1 << ((p_info->curr_phase + 3) & 3)))
-			direction -= 1;
-	}
-
-	// apply magnet step, if any
-	if (direction)
-	{
-		int newtrack;
-		
-		p_info->curr_phase = MAX(0, MIN(79, p_info->curr_phase + direction));
-		newtrack = MIN(TRACKS-1, p_info->curr_phase >> 1); // (round half tracks down)
-
-		if( newtrack != p_info->curr_block )
-		{
-			if( p_info->write_pending )
-			{
-				// there is a write pending
-				// denibblize the temporary track buffer (nibbles) into image data (4kb)
-				// and write to the disc image
-				//WriteTrack( p_info, p_info->curr_block, track_buffer );
-			}
-			
-			p_info->write_pending = FALSE;
-			p_info->track_ready = FALSE;
-			p_info->curr_block = newtrack;
-		}
-	}
-	
-	return (address == 0xE0) ? 0xFF : get_rand_data(1);
-}
-
-static uint8_t DiskControlMotor( uint8_t address, uint8_t data )
-{
-    bool_t motor_state = ( address & 0x01 ) ? TRUE : FALSE;
-
-    disc_info_t * p_info = &disc_info[curr_drive];
-    
-    #ifdef ENABLE_TURBO
-    cpu_boost();
-    #endif
-    
-    if( ( p_info->motor_state == FALSE ) && ( motor_state == TRUE ) )
-    {
-        p_info->motor_state = TRUE;
-        #ifdef ENABLE_TURBO
-        is_turbo = cpu_get_turbo_mode();
-        cpu_turbo_mode( TRUE );
-        #endif
-    }
-    else if( ( p_info != NULL ) && ( motor_state == FALSE ) )
-    {
-        if( p_info->write_pending )
+        else if( in_record == DATA_FIELD_OFFSET + 2 )
         {
-            // there is a write pending
-            // denibblize the temporary track buffer (nibbles) into image data (4kb)
-            // and write to the disc image
-            //WriteTrack( p_info, p_info->curr_block, track_buffer );
+            drive->read_sector = NO_SECTOR;
         }
+    }
+    drive->data_offset = (offset + 1) % drive->block_size;
+    return drive->track_buffer[offset];
+}
 
-        disc_led_deadline_us = system_timer_deadline_after_ms( 500 );
+static bool_t image_writable( const disc_info_t * drive )
+{
+    return board_disc_image_access( drive->curr_hdl, Disc_Mode_FloppyWritable, 0, NULL, 0 ) != 0;
+}
 
-        p_info->track_ready = FALSE;
-        p_info->write_pending = FALSE;
-        p_info->motor_state = FALSE;
+static void discard_record( const char * reason )
+{
+    if( !writer.reported )
+    {
+        fprintf( stderr, "Disk II drive %u track %u: ignoring %s\n",
+                 (unsigned)curr_drive + 1, (unsigned)disc_info[curr_drive].curr_block, reason );
+        writer.reported = TRUE;
+    }
+    writer.field = WRITE_GAP;
+    writer.prologue = 0;
+    writer.sector = NO_SECTOR;
+}
 
-        #ifdef ENABLE_TURBO
-        cpu_turbo_mode( is_turbo );
-        #endif
+static void write_sector( disc_info_t * drive, uint8_t sector, const uint8_t * nibbles )
+{
+    uint8_t data[FLOPPY_SECTOR_SIZE];
+    if( !decode_62( nibbles, data ) )
+    {
+        discard_record( "a data field with invalid GCR or checksum" );
+        return;
     }
 
-    return 0;
+    uint32_t offset = drive->curr_block * TRACK_BUFFER_SIZE +
+                      sectornumber[drive->sector_order][sector] * FLOPPY_SECTOR_SIZE;
+    if( board_disc_image_access( drive->curr_hdl, Disc_Mode_WriteFloppySector, offset,
+                                data, sizeof( data ) ) != sizeof( data ) )
+    {
+        fprintf( stderr, "Disk II: could not write %s track %u sector %u\n", drive->curr_hdl,
+                 (unsigned)drive->curr_block, (unsigned)sector );
+        return;
+    }
+
+    if( drive->track_ready )
+    {
+        uint32_t start = TRACK_LEAD_IN + sector * SECTOR_RECORD_SIZE + DATA_FIELD_OFFSET + 3;
+        memcpy( drive->track_buffer + start, nibbles, NIBBLES_PER_SECTOR );
+        drive->data_offset = start + NIBBLES_PER_SECTOR + 3;
+    }
 }
 
-static uint8_t DiskEnable( uint8_t address, uint8_t data )
+static bool_t valid_epilogue( const uint8_t * data )
 {
-    disc_info_t * p_info = &disc_info[curr_drive];
-
-    #ifdef ENABLE_TURBO
-    cpu_boost();
-    #endif
-    
-	if( p_info->write_pending )
-	{
-		// there is a write pending
-		// denibblize the temporary track buffer (nibbles) into image data (4kb)
-		// and write to the disc image
-		//WriteTrack( p_info, p_info->curr_block, track_buffer );
-	}
-    
-	p_info->track_ready = FALSE;
-	p_info->write_pending = FALSE;
-
-    curr_drive = address & 1;
-    p_info = &disc_info[curr_drive];
-
-    if( curr_drive == 0 )
-	{
-		led_show( LED_ID_DISC_D1, TRUE );
-		led_show( LED_ID_DISC_D2, FALSE );
-	}
-	else
-	{
-		led_show( LED_ID_DISC_D1, FALSE );
-		led_show( LED_ID_DISC_D2, TRUE );
-	}
-
-	return 0;
+    return data[0] == 0xde && data[1] == 0xaa && data[2] == 0xeb;
 }
 
-static uint8_t DiskReadWrite( uint8_t address, uint8_t data )
+static uint8_t decode_address( const uint8_t * data, uint32_t track )
 {
-	uint8_t result = 0;
-
-    disc_info_t * p_info = &disc_info[curr_drive];
-
-    #ifdef ENABLE_TURBO
-    cpu_boost();
-    #endif
-
-	if( p_info->track_ready == FALSE )
-	{
-		// temporary track buffer (nibbles) is empty, read image track (4kb), nibblize and put into the temporary buffer
-		p_info->block_size = ReadTrack( p_info, p_info->curr_block, p_info->track_buffer );
-		if( p_info->block_size > 0 )
-		{
-			p_info->track_ready = TRUE;
-			p_info->data_offset = 50;
-		}
-		else
-		{
-			return 0xFF;
-		}
-	}
-
-	if( p_info->write_mode == TRUE )
-	{
-		if( p_info->latch_data & 0x80 )
-		{
-			// write data to the temporary track buffer (nibbles)
-            p_info->track_buffer[p_info->data_offset] = p_info->latch_data;
-			p_info->write_pending = TRUE;
-		}
-		else
-		{
-			return 0;
-		}
-	}
-	else
-	{
-		// read from the temporary track buffer (nibbles)
-		result = p_info->track_buffer[p_info->data_offset];
-	}
-
-	if( ++p_info->data_offset >= p_info->block_size )
-	{
-		p_info->data_offset = 0;
-	}
-	
-	return result;
+    uint8_t values[4];
+    for( size_t index = 0; index < SIZE_OF_ARRAY( values ); index++ )
+    {
+        uint8_t hi = data[index * 2], lo = data[index * 2 + 1];
+        if( (hi & 0xaa) != 0xaa || (lo & 0xaa) != 0xaa ) return NO_SECTOR;
+        values[index] = (uint8_t)((((uint16_t)hi << 1) | 1) & lo);
+    }
+    if( values[1] != track || values[2] >= FLOPPY_SECTORS_PER_TRACK ||
+        (values[0] ^ values[1] ^ values[2]) != values[3] || !valid_epilogue( data + 8 ) )
+    {
+        return NO_SECTOR;
+    }
+    return values[2];
 }
 
-static uint8_t DiskSetLatchValue( uint8_t address, uint8_t data )
+static void write_nibble( uint8_t byte, uint32_t cycle )
 {
-    disc_info_t * p_info = &disc_info[curr_drive];
-    
-    #ifdef ENABLE_TURBO
-    cpu_boost();
-    #endif
+    disc_info_t * drive = &disc_info[curr_drive];
+    writer.prologue = ((writer.prologue << 8) | byte) & 0xffffffu;
+    if( writer.prologue == 0xd5aa96u )
+    {
+        writer.field = WRITE_ADDRESS;
+        writer.sector = NO_SECTOR;
+        writer.length = 0;
+        return;
+    }
+    if( writer.prologue == 0xd5aaadu )
+    {
+        if( writer.field != WRITE_GAP || writer.sector == NO_SECTOR ||
+            cycle - writer.address_cycle >= ADDRESS_WRITE_WINDOW )
+        {
+            discard_record( "a data field without a matching address" );
+            return;
+        }
+        writer.field = WRITE_DATA;
+        writer.length = 0;
+        return;
+    }
 
-    p_info->latch_data = data;
-    return data;
+    if( writer.field == WRITE_GAP ) return;
+    writer.record[writer.length++] = byte;
+
+    if( writer.field == WRITE_ADDRESS && writer.length == ADDRESS_FIELD_SIZE - 3 )
+    {
+        writer.sector = decode_address( writer.record, drive->curr_block );
+        writer.address_cycle = cycle;
+        writer.field = WRITE_GAP;
+        if( writer.sector == NO_SECTOR ) discard_record( "an invalid address field" );
+    }
+    else if( writer.field == WRITE_DATA && writer.length == sizeof( writer.record ) )
+    {
+        if( valid_epilogue( writer.record + NIBBLES_PER_SECTOR ) )
+            write_sector( drive, writer.sector, writer.record );
+        else
+            discard_record( "a data field with a bad epilogue" );
+        writer.sector = NO_SECTOR;
+        writer.field = WRITE_GAP;
+    }
 }
 
-static uint8_t DiskSetReadMode( uint8_t address, uint8_t data )
+static void advance_write( uint32_t cycles )
 {
-    disc_info_t * p_info = &disc_info[curr_drive];
-
-    p_info->data_offset = 50;
-    p_info->write_mode = 0;
-    return get_rand_data( 0 );
+    if( writer.shifting && cycles - writer.shift_cycle >= BYTE_CYCLES )
+    {
+        writer.shifting = FALSE;
+        write_nibble( writer.shift_byte, writer.shift_cycle );
+    }
 }
 
-static uint8_t DiskSetWriteMode( uint8_t address, uint8_t data )
+static void shift_write_latch( uint32_t cycles )
 {
-    disc_info_t * p_info = &disc_info[curr_drive];
+    if( !writer.enabled || !writer.latched ) return;
 
-    p_info->write_mode = 1;
-	return get_rand_data( 1 );
+    uint32_t elapsed = cycles - writer.shift_cycle;
+    if( writer.started )
+    {
+        if( elapsed < BYTE_CYCLES || (elapsed > MAX_FIELD_BYTE_GAP && writer.field != WRITE_GAP) )
+            discard_record( "a write field with invalid byte timing" );
+        if( elapsed > MAX_FIELD_BYTE_GAP ) writer.prologue = 0;
+    }
+    writer.shift_byte = writer.latch;
+    writer.shift_cycle = cycles;
+    writer.latched = FALSE;
+    writer.shifting = writer.started = TRUE;
+}
+
+static void finish_write( uint32_t cycles )
+{
+    advance_write( cycles );
+    if( writer.field != WRITE_GAP ) discard_record( "an incomplete write field" );
+    writer = (disc_write_t){ .sector = NO_SECTOR };
+}
+
+static uint8_t disc_local_loop( uint32_t cycles )
+{
+    advance_write( cycles );
+    if( system_timer_deadline_reached( disc_led_deadline_us ) )
+    {
+        disc_led_deadline_us = SYSTEM_TIMER_DISARMED;
+        led_show( LED_ID_DISC_D1, FALSE );
+        led_show( LED_ID_DISC_D2, FALSE );
+    }
+
+    return local_loop( cycles );
+}
+
+static void set_disc_slot( uint8_t drive, uint8_t sector_order, const char * disc )
+{
+    disc_info_t * info = &disc_info[drive];
+    memset( info, 0, sizeof( *info ) );
+    info->sector_order = sector_order;
+    info->read_sector = NO_SECTOR;
+    strcpy( info->curr_hdl, disc );
+}
+
+static void step_head( disc_info_t * drive, uint8_t address, uint32_t now )
+{
+    uint8_t phase_bit = 1u << ((address >> 1) & 3u);
+    if( address & 1 ) drive->step_phase |= phase_bit;
+    else drive->step_phase &= (uint8_t)~phase_bit;
+
+    int half_track = drive->curr_phase;
+    if( drive->step_phase & (1u << (half_track & 3)) ) return;
+    int forward = (drive->step_phase >> ((half_track + 1) & 3)) & 1;
+    int backward = (drive->step_phase >> ((half_track + 3) & 3)) & 1;
+    int next = MAX( 0, MIN( 79, half_track + forward - backward ) );
+    if( next == half_track ) return;
+
+    finish_write( now );
+    drive->read_sector = NO_SECTOR;
+    drive->curr_phase = (uint8_t)next;
+    uint32_t next_track = MIN( FLOPPY_TRACKS - 1, next >> 1 );
+    if( next_track != drive->curr_block ) drive->track_ready = FALSE;
+    drive->curr_block = next_track;
+}
+
+static void drive_leds( void )
+{
+    led_show( LED_ID_DISC_D1, curr_drive == 0 );
+    led_show( LED_ID_DISC_D2, curr_drive == 1 );
+}
+
+static uint8_t disk_access( uint8_t address, uint8_t data, bool_t is_write )
+{
+    disc_info_t * drive = &disc_info[curr_drive];
+    uint32_t now = cpu_get_total_cycles();
+    /* A guest can strobe several bytes between board-loop calls. */
+    advance_write( now );
+
+    uint8_t result = 0;
+    switch( address & 0xf )
+    {
+        case 0x0: case 0x1: case 0x2: case 0x3:
+        case 0x4: case 0x5: case 0x6: case 0x7:
+            step_head( drive, address, now );
+            result = address == 0xe0 ? 0xff : 0xa0;
+            break;
+        case 0x8:
+            finish_write( now );
+            drive->read_sector = NO_SECTOR;
+            drive->track_ready = FALSE;
+            motor_on = FALSE;
+            disc_led_deadline_us = system_timer_deadline_after_ms( 500 );
+            break;
+        case 0x9:
+            motor_on = TRUE;
+            disc_led_deadline_us = SYSTEM_TIMER_DISARMED;
+            drive_leds();
+            break;
+        case 0xa: case 0xb:
+            if( curr_drive != (address & 1) )
+            {
+                finish_write( now );
+                drive->read_sector = NO_SECTOR;
+                curr_drive = address & 1;
+            }
+            drive_leds();
+            break;
+        case 0xc:   /* Q6 low: shift */
+            q6_high = FALSE;
+            if( q7_high ) shift_write_latch( now );
+            else result = read_nibble( drive, now );
+            break;
+        case 0xd:   /* Q6 high: load or sense write protect */
+            q6_high = TRUE;
+            if( !is_write && !q7_high ) result = image_writable( drive ) ? 0 : 0xff;
+            break;
+        case 0xe:   /* Q7 low: read mode */
+            if( q7_high ) finish_write( now );
+            q7_high = FALSE;
+            if( q6_high && !is_write ) result = image_writable( drive ) ? 0 : 0xff;
+            break;
+        case 0xf:   /* Q7 high: write mode */
+            if( !q7_high )
+            {
+                writer.enabled = motor_on && image_writable( drive );
+                /* Sector images retain addresses, not the physical splice or gaps. */
+                writer.sector = drive->read_sector;
+                writer.address_cycle = drive->address_cycle;
+                drive->read_sector = NO_SECTOR;
+            }
+            q7_high = TRUE;
+            result = 0xa0;
+            break;
+    }
+
+    if( is_write && q6_high && q7_high && writer.enabled )
+    {
+        writer.latch = data;
+        writer.latched = TRUE;
+    }
+    return result;
+}
+
+static uint8_t disk_io_read( uint8_t address, uint8_t data )
+{
+    return disk_access( address, data, FALSE );
+}
+
+static uint8_t disk_io_write( uint8_t address, uint8_t data )
+{
+    return disk_access( address, data, TRUE );
 }
 
 static void disc_drive_co_proc( uint16_t co_proc_addr )
@@ -760,6 +684,12 @@ void disc_insert_drive( uint8_t slot, uint8_t sector_order )
 {
 	uint16_t counter;
 	uint8_t page = ( 0x08 + slot ) << 4;
+
+    if( sector_order >= SIZE_OF_ARRAY( sectornumber ) )
+    {
+        fprintf( stderr, "Disk II: unsupported sector order %u\n", (unsigned)sector_order );
+        return;
+    }
     
     set_disc_slot( 0, sector_order, DEFAULT_DISC_IMAGE_S6D1 );
     set_disc_slot( 1, sector_order, DEFAULT_DISC_IMAGE_S6D2 );
@@ -771,21 +701,33 @@ void disc_insert_drive( uint8_t slot, uint8_t sector_order )
 
     for( counter = 0; counter < 16; counter++ )
     {
-        memory_io_set_handler( page + counter, handle_list[ counter ], handle_list[ counter ] );
+        memory_io_set_handler( page + counter, disk_io_read, disk_io_write );
     }
 }
 
 void disc_drive_init( void * p_board )
 {
-	board = ( board_data_t * )p_board;
-
-	//nibble_buffer1 = &disc_block_buffer[TRACK_BUFFER_SIZE];
-	//nibble_buffer2 = &disc_block_buffer[TRACK_BUFFER_SIZE+512];
+	(void)p_board;
 
 	gen_sixbit_table();
 
+    curr_drive = 0;
 	disc_led_deadline_us = SYSTEM_TIMER_DISARMED;
 
     local_loop = board_hook_loop( disc_local_loop );
     local_co_proc = cpu_hook_co_proc( disc_drive_co_proc );
+}
+
+void disc_drive_reset( void )
+{
+    finish_write( cpu_get_total_cycles() );
+    q6_high = q7_high = motor_on = FALSE;
+    for( size_t drive = 0; drive < DRIVES; drive++ )
+    {
+        disc_info[drive].read_sector = NO_SECTOR;
+        disc_info[drive].track_ready = FALSE;
+    }
+    disc_led_deadline_us = SYSTEM_TIMER_DISARMED;
+    led_show( LED_ID_DISC_D1, FALSE );
+    led_show( LED_ID_DISC_D2, FALSE );
 }

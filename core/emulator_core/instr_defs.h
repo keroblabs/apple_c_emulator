@@ -76,8 +76,8 @@
 
 #define AABS     addr = cpu_read_16( regs.pc );  regs.pc += 2;
 #define ABSIINDX addr = cpu_read_16( cpu_read_16( regs.pc ) + ( uint16_t )regs.x );  regs.pc += 2;
-#define ABSX     addr = cpu_read_16( regs.pc ) + ( uint16_t )regs.x;  regs.pc += 2;
-#define ABSY     addr = cpu_read_16( regs.pc ) + ( uint16_t )regs.y;  regs.pc += 2;
+#define ABSX     addr = cpu_indexed_address( cpu_read_16( regs.pc ), regs.x );  regs.pc += 2;
+#define ABSY     addr = cpu_indexed_address( cpu_read_16( regs.pc ), regs.y );  regs.pc += 2;
 #define IABS     addr = cpu_read_16( cpu_read_16( regs.pc ) );  regs.pc += 2;
 #define ACC      { }
 #define IMM      addr = regs.pc++;
@@ -89,7 +89,7 @@
 #define ZPGX     addr = ( uint16_t )( cpu_read_8( regs.pc++ ) + regs.x ) & 0xFF;
 #define ZPGY     addr = ( uint16_t )( cpu_read_8( regs.pc++ ) + regs.y ) & 0xFF;
 // #define IZPG     addr = *(LPWORD)(mem+*(mem+regs.pc++));
-#define INDY     addr = ( cpu_read_16( ( uint16_t )cpu_read_8( regs.pc++ ) ) ) + ( uint16_t )regs.y;
+#define INDY     addr = cpu_indexed_address( cpu_read_16( cpu_read_8( regs.pc++ ) ), regs.y );
 
 #define IZPG     if( cpu_read_8( regs.pc ) == 0xFF ) {									\
 					addr = ( uint16_t )cpu_read_8( 0xFF ) + ( ( uint16_t )cpu_read_8( 0 ) * 256 ); 	\
@@ -106,7 +106,7 @@
 *
 ***/
 
-#define ADC      temp = READ;                                               \
+#define ADC      temp = cpu_read_operand();                                 \
                  if (regs.ps & AF_DECIMAL) {                                \
                    val    = TOBIN(regs.a)+TOBIN(temp)+(flagc != 0);         \
                    flagc  = (val > 99);                                     \
@@ -121,7 +121,7 @@
                    regs.a = val & 0xFF;                                     \
                    SETNZ(regs.a);                                           \
                  }
-#define AND      regs.a &= READ;                                            \
+#define AND      regs.a &= cpu_read_operand();                              \
                  SETNZ(regs.a)
 #define ASL      val   = READ << 1;                                         \
                  flagc = (val > 0xFF);                                      \
@@ -166,7 +166,7 @@
 #define BCC      if (!flagc) { regs.pc += addr; CYC(1) }
 #define BCS      if ( flagc) { regs.pc += addr; CYC(1) }
 #define BEQ      if ( flagz) { regs.pc += addr; CYC(1) }
-#define BIT      val   = READ;                                              \
+#define BIT      val   = cpu_read_operand();                                \
                  flagz = !(regs.a & val);                                   \
                  flagn = val & 0x80;                                        \
                  flagv = val & 0x40;
@@ -188,7 +188,7 @@
 #define CLD      regs.ps &= ~AF_DECIMAL;
 #define CLI      regs.ps &= ~AF_INTERRUPT;
 #define CLV      flagv = 0;
-#define CMP      val   = READ;                                              \
+#define CMP      val   = cpu_read_operand();                                \
                  flagc = (regs.a >= val);                                   \
                  val   = regs.a-val;                                        \
                  SETNZ(val)
@@ -209,7 +209,7 @@
                  SETNZ(regs.x)
 #define DEY      --regs.y;                                                  \
                  SETNZ(regs.y)
-#define EOR      regs.a ^= READ;                                            \
+#define EOR      regs.a ^= cpu_read_operand();                              \
                  SETNZ(regs.a)
 #define INA      ++regs.a;                                                  \
                  SETNZ(regs.a)
@@ -229,11 +229,11 @@
                  } else {                                                   \
                      p_co_proc(regs.pc);                                    \
                      regs.pc += cpu_read_8( regs.pc + 1 ) + 2; }
-#define LDA      regs.a = READ;                                             \
+#define LDA      regs.a = cpu_read_operand();                               \
                  SETNZ(regs.a)
-#define LDX      regs.x = READ;                                             \
+#define LDX      regs.x = cpu_read_operand();                               \
                  SETNZ(regs.x)
-#define LDY      regs.y = READ;                                             \
+#define LDY      regs.y = cpu_read_operand();                               \
                  SETNZ(regs.y)
 #define LSR      val   = READ;                                              \
                  flagc = (val & 1);                                         \
@@ -246,7 +246,7 @@
                  regs.a >>= 1;                                              \
                  SETZ(regs.a)
 #define NOP      { }
-#define ORA      regs.a |= READ;                                            \
+#define ORA      regs.a |= cpu_read_operand();                              \
                  SETNZ(regs.a)
 #define PHA      PUSH(regs.a)
 #define PHP      EF_TO_AF;                                                   \
@@ -314,7 +314,7 @@
 #define RTS      regs.pc = POP;                                             \
                  regs.pc |= (((uint16_t)POP) << 8);                         \
                  ++regs.pc;
-#define SBC      temp = READ;                                               \
+#define SBC      temp = cpu_read_operand();                                 \
                  if (regs.ps & AF_DECIMAL) {                                \
                    val    = TOBIN(regs.a)-TOBIN(temp)-!flagc;               \
                    flagc  = (val < 0x8000);                                 \

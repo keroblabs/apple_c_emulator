@@ -7,7 +7,10 @@
 
 //////////////////////////////////////////////////////////////////////////////////////
 
-//#define MAX_SUPPORTED_DISCS		MAX_SLOT_NUM
+#define FLOPPY_TRACKS           35
+#define FLOPPY_SECTORS_PER_TRACK 16
+#define FLOPPY_SECTOR_SIZE      256
+#define FLOPPY_IMAGE_SIZE       ( FLOPPY_TRACKS * FLOPPY_SECTORS_PER_TRACK * FLOPPY_SECTOR_SIZE )
 
 //////////////////////////////////////////////////////////////////////////////////////
 
@@ -22,6 +25,7 @@ enum
 void disc_insert_drive( uint8_t slot, uint8_t sector_order );
 
 void disc_drive_init( void * p_board );
+void disc_drive_reset( void );
 
 //////////////////////////////////////////////////////////////////////////////////////
 

@@ -53,7 +53,9 @@ enum
 	Disc_Mode_Write,
 	Disc_Mode_Append,
 	Disc_Mode_Size,
-	Disc_Mode_Remove
+	Disc_Mode_Remove,
+	Disc_Mode_FloppyWritable,
+	Disc_Mode_WriteFloppySector
 };
 
 //////////////////////////////////////////////////////////////////////////////////////
