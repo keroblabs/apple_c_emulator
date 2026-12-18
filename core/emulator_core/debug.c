@@ -125,7 +125,7 @@ static bool_t disasm_comment_address( uint8_t mode, uint16_t pc, uint8_t byte1, 
     return TRUE;
 }
 
-uint8_t disasm_instruction( dump_hdl_t dump_hdl, uint16_t curr_pc )
+uint8_t disasm_instruction( dump_hdl_t dump_hdl, uint16_t curr_pc, uint8_t comment_mode )
 {
     uint8_t opcode;
     if( !ram_ctrl_peek_8( curr_pc, &opcode ) )
@@ -238,7 +238,21 @@ uint8_t disasm_instruction( dump_hdl_t dump_hdl, uint16_t curr_pc )
 			break;
 	}
     
-	sprintf( debug_temp_string, " %s %s %s ; %s", asm_code, str_opcode, addr_str, comment_str );
+    if( comment_mode == DISASM_NONE )
+    {
+    	sprintf( debug_temp_string, " %s %s %s", asm_code, str_opcode, addr_str );
+    }
+    else if( comment_mode == DISASM_COMMENT )
+    {
+    	sprintf( debug_temp_string, " %s %s %s ; %s", asm_code, str_opcode, addr_str, comment_str );
+    }
+    else if( comment_mode == DISASM_REGISTERS )
+    {
+        char regs_str[ 60 ];
+        sprintf( regs_str, "A=0x%02x X=0x%02x Y=0x%02x SP=0x%02x PS=0x%02x PC=0x%04x", regs.a, regs.x, regs.y, regs.sp, regs.ps, regs.pc );
+    	sprintf( debug_temp_string, " %s %s %s ; %s", asm_code, str_opcode, addr_str, regs_str );
+    }
+
 	dump_hdl( debug_temp_string );
 
 	return bytes;

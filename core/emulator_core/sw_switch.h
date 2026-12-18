@@ -3,36 +3,7 @@
 
 //////////////////////////////////////////////////////////////////////////////////////
 
-#include "datatypes.h"
-
-//////////////////////////////////////////////////////////////////////////////////////
-
-enum
-{
-	SW_80STORE,
-	SW_RAMRD,
-	SW_RAMWR,
-	SW_ALTZP,
-	SW_80COL,
-	SW_SLOTXROM,
-	SW_SLOT3ROM,
-	SW_CHARSET,
-	SW_TEXT,
-	SW_MIXED,
-	SW_PAGE2,
-	SW_HIRES,
-	SW_AN0,
-	SW_AN1,
-	SW_AN2,
-	SW_AN3,
-	SW_EXP16RAM,
-	SW_EXP16WRITE,
-	SW_EXP16BANK,
-	SW_MEMPAGE,
-    SW_VIDEOZOOM,
-
-	SW_MAXINDEX
-};
+#include "board.h"
 
 //////////////////////////////////////////////////////////////////////////////////////
 
@@ -40,7 +11,7 @@ enum
 
 void sw_switch_init( void * p_board );
 void sw_switch_reset( void );
-
+void sw_switch_dump( dump_hdl_t dump_hdl );
 void sw_switch_save( void * handler );
 void sw_switch_load( void * handler );
 

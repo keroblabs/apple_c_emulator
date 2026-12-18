@@ -9,6 +9,31 @@
 
 static board_data_t * board;
 
+static const char sw_switch_dump_str[SW_MAXINDEX][20] = 
+{
+	"SW_80STORE",
+	"SW_RAMRD",
+	"SW_RAMWR",
+	"SW_ALTZP",
+	"SW_80COL",
+	"SW_SLOTXROM",
+	"SW_SLOT3ROM",
+	"SW_CHARSET",
+	"SW_TEXT",
+	"SW_MIXED",
+	"SW_PAGE2",
+	"SW_HIRES",
+	"SW_AN0",
+	"SW_AN1",
+	"SW_AN2",
+	"SW_AN3",
+	"SW_EXP16RAM",
+	"SW_EXP16WRITE",
+	"SW_EXP16BANK",
+	"SW_MEMPAGE",
+	"SW_VIDEOZOOM"
+};
+
 //////////////////////////////////////////////////////////////////////////////////////
 
 static uint8_t SW_MemoryPageControl( uint8_t address, uint8_t null1 )
@@ -197,6 +222,17 @@ void sw_switch_reset( void )
 	memset( board->sw_switch, 0x00, sizeof( board->sw_switch ) );
     ram_set_mem_page( board->sw_switch[SW_MEMPAGE] );
     board->sw_switch[SW_VIDEOZOOM] = TRUE;
+}
+
+void sw_switch_dump( dump_hdl_t dump_hdl )
+{
+	int counter;
+
+	for( counter = 0; counter < SW_MAXINDEX; counter++ )
+	{
+		sprintf( debug_temp_string, "%s = %d", sw_switch_dump_str[counter], board->sw_switch[counter] );
+		dump_hdl( debug_temp_string );
+	}
 }
 
 void sw_switch_save( void * handler )

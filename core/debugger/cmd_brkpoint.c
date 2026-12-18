@@ -3,6 +3,7 @@
 #include "debug.h"
 #include "ram_ctrl.h"
 #include "keyboard.h"
+#include "sw_switch.h"
 #include <ctype.h>
 #include <inttypes.h>
 
@@ -12,6 +13,7 @@ static void cmd_brk_handler( console_instance_t * p_instance, char * input );
 static void cmd_trap_handler( console_instance_t * p_instance, char * input );
 static void cmd_step_handler( console_instance_t * p_instance, char * input );
 static void cmd_cont_handler( console_instance_t * p_instance, char * input );
+static void cmd_trace_handler( console_instance_t * p_instance, char * input );
 static void cmd_pause_handler( console_instance_t * p_instance, char * input );
 static void cmd_status_handler( console_instance_t * p_instance, char * input );
 static void cmd_dump_handler( console_instance_t * p_instance, char * input );
@@ -20,6 +22,7 @@ static void cmd_peek_handler( console_instance_t * p_instance, char * input );
 static void cmd_poke_handler( console_instance_t * p_instance, char * input );
 static void cmd_zpg16_handler( console_instance_t * p_instance, char * input );
 static void cmd_spoof_handler( console_instance_t * p_instance, char * input );
+static void cmd_sw_switch_dump_handler( console_instance_t * p_instance, char * input );
 
 ///////////////////////////////////////////////////////////////
 
@@ -28,6 +31,7 @@ static command_data_t command_trap =   { "trap",   NULL, cmd_trap_handler };
 static command_data_t command_step =   { "step",   NULL, cmd_step_handler };
 static command_data_t command_next =   { "next",   NULL, cmd_step_handler };
 static command_data_t command_cont =   { "cont",   NULL, cmd_cont_handler };
+static command_data_t command_trace =  { "trace",  NULL, cmd_trace_handler };
 static command_data_t command_pause =  { "pause",  NULL, cmd_pause_handler };
 static command_data_t command_status = { "status", NULL, cmd_status_handler };
 static command_data_t command_dump =   { "dump",   NULL, cmd_dump_handler };
@@ -36,6 +40,7 @@ static command_data_t command_peek =   { "peek",   NULL, cmd_peek_handler };
 static command_data_t command_poke =   { "poke",   NULL, cmd_poke_handler };
 static command_data_t command_zpg16 =  { "zpg16",  NULL, cmd_zpg16_handler };
 static command_data_t command_spoof =  { "spoof",  NULL, cmd_spoof_handler };
+static command_data_t command_softsw = { "softsw", NULL, cmd_sw_switch_dump_handler };
 
 ///////////////////////////////////////////////////////////////
 
@@ -48,9 +53,14 @@ static void cmd_print_line( char * line )
     console_printk( "%s\r\n", line );
 }
 
-static void print_stop( uint16_t pc_addr )
+static void print_stop( uint16_t pc_addr, const cpu_trace_result_t * trace )
 {
-    disasm_instruction( cmd_print_line, pc_addr );
+    if( trace != NULL )
+        console_printk( "Trace %s: %" PRIu64 " cycles (requested %" PRIu32 ")\r\n",
+                        trace->elapsed_cycles >= trace->requested_cycles ? "complete" : "interrupted",
+                        trace->elapsed_cycles, trace->requested_cycles );
+    else
+        disasm_instruction( cmd_print_line, pc_addr, DISASM_COMMENT );
     cpu_dump_regs( cmd_print_line );
 }
 
@@ -59,6 +69,8 @@ static void cmd_brk_cpu_step( uint16_t pc_addr, void * p_data )
     console_instance_t * debugger = console_get_debugger();
     if( debugger == NULL ) return;
 
+    cpu_trace_result_t trace;
+    bool_t traced = cpu_trace_get_result( &trace );
     cpu_trap_hit_t hit;
     if( cpu_trap_get_hit( &hit ) )
     {
@@ -66,9 +78,9 @@ static void cmd_brk_cpu_step( uint16_t pc_addr, void * p_data )
                         hit.access == CPU_TRAP_READ ? "read" : "write",
                         (unsigned)hit.address, (unsigned)hit.value, (unsigned)hit.instruction_pc );
 
-        disasm_instruction( cmd_print_line, (unsigned)hit.instruction_pc );
+        if( !traced ) disasm_instruction( cmd_print_line, hit.instruction_pc, DISASM_COMMENT );
     }
-    print_stop( pc_addr );
+    print_stop( pc_addr, traced ? &trace : NULL );
     console_set_command_mode( debugger );
 }
 
@@ -93,11 +105,13 @@ static void cmd_cont_handler( console_instance_t * p_instance, char * input )
 static void cmd_pause_handler( console_instance_t * p_instance, char * input )
 {
     console_select_debugger( p_instance );
+    bool_t was_running = cpu_get_execution_state() != CPU_EXEC_STOPPED;
     cpu_pause();
 
     regsrec_t regs;
     cpu_get_regs( &regs );
-    print_stop( regs.pc );
+    cpu_trace_result_t trace;
+    print_stop( regs.pc, was_running && cpu_trace_get_result( &trace ) ? &trace : NULL );
 }
 
 static void cmd_status_handler( console_instance_t * p_instance, char * input )
@@ -111,6 +125,11 @@ static void cmd_status_handler( console_instance_t * p_instance, char * input )
     cpu_get_regs( &regs );
     console_command_printk( p_instance->socket_accepted, "Status: %s PC=$%04X cycles=%" PRIu32 "\r\n",
                             states[cpu_get_execution_state()], (unsigned)regs.pc, cpu_get_total_cycles() );
+}
+
+static void cmd_sw_switch_dump_handler( console_instance_t * p_instance, char * input )
+{
+    sw_switch_dump( cmd_print_line );
 }
 
 static void cmd_zpg16_handler( console_instance_t * p_instance, char * input )
@@ -150,12 +169,57 @@ static const char * parse_hex( const char * input, uint32_t max, uint32_t * valu
     return end;
 }
 
+static bool_t parse_count( const char * input, uint32_t max, uint32_t * count )
+{
+    if( input == NULL || !isdigit( (unsigned char)*input ) ) return FALSE;
+    char * end;
+    unsigned long long value = strtoull( input, &end, 10 );
+    if( *end != '\0' || value == 0 || value > max ) return FALSE;
+    *count = (uint32_t)value;
+    return TRUE;
+}
+
+static void cmd_trace_handler( console_instance_t * p_instance, char * input )
+{
+    const char * count_arg = NULL;
+    dump_hdl_t output = NULL;
+    if( input != NULL && strncmp( input, "cycles ", 7 ) == 0 )
+    {
+        count_arg = input + 7;
+        output = cmd_print_line;
+    }
+    else if( input != NULL && strncmp( input, "run ", 4 ) == 0 )
+    {
+        count_arg = input + 4;
+    }
+
+    uint32_t count;
+    if( !parse_count( count_arg, UINT32_MAX, &count ) )
+        console_command_printk( p_instance->socket_accepted, "Usage: trace cycles <count> | trace run <count>\r\n" );
+    else if( !cpu_trace_start( count, output ) )
+        console_command_printk( p_instance->socket_accepted, "Error: trace already running\r\n" );
+    else
+        console_select_debugger( p_instance );
+}
+
 static void print_trap_usage( console_instance_t * p_instance )
 {
     console_command_printk( p_instance->socket_accepted, "Usage: trap state [on|off]\r\n"
+                            "       trap list\r\n"
                             "       trap read $addr [$value]\r\n"
                             "       trap write $addr [$value]\r\n"
                             "       trap clear $addr\r\n" );
+}
+
+static void print_trap_rule( console_instance_t * p_instance, const char * prefix, const cpu_trap_t * rule )
+{
+    const char * access_name = rule->access == CPU_TRAP_READ ? "read" : "write";
+    if( rule->match_value )
+        console_command_printk( p_instance->socket_accepted, "%s%s $%04X = $%02X\r\n",
+                                prefix, access_name, (unsigned)rule->address, (unsigned)rule->value );
+    else
+        console_command_printk( p_instance->socket_accepted, "%s%s $%04X\r\n",
+                                prefix, access_name, (unsigned)rule->address );
 }
 
 static void cmd_trap_handler( console_instance_t * p_instance, char * input )
@@ -163,6 +227,14 @@ static void cmd_trap_handler( console_instance_t * p_instance, char * input )
     if( input == NULL )
     {
         print_trap_usage( p_instance );
+        return;
+    }
+
+    if( strcmp( input, "list" ) == 0 )
+    {
+        cpu_trap_t rule;
+        for( size_t i = 0; cpu_trap_get( i, &rule ); i++ )
+            print_trap_rule( p_instance, "", &rule );
         return;
     }
 
@@ -193,17 +265,14 @@ static void cmd_trap_handler( console_instance_t * p_instance, char * input )
 
     cpu_trap_access_t access;
     const char * address_arg;
-    const char * access_name;
     if( strncmp( input, "read ", 5 ) == 0 )
     {
         access = CPU_TRAP_READ;
-        access_name = "read";
         address_arg = input + 5;
     }
     else if( strncmp( input, "write ", 6 ) == 0 )
     {
         access = CPU_TRAP_WRITE;
-        access_name = "write";
         address_arg = input + 6;
     }
     else
@@ -222,8 +291,13 @@ static void cmd_trap_handler( console_instance_t * p_instance, char * input )
         return;
     }
 
-    uint8_t expected_value = (uint8_t)value;
-    if( !cpu_trap_set( (uint16_t)address, access, has_value ? &expected_value : NULL ) )
+    const cpu_trap_t rule = {
+        .address = (uint16_t)address,
+        .value = (uint8_t)value,
+        .match_value = has_value,
+        .access = access,
+    };
+    if( !cpu_trap_set( rule.address, rule.access, rule.match_value ? &rule.value : NULL ) )
     {
         console_command_printk( p_instance->socket_accepted, "Error: trap table is full (%u addresses)\r\n",
                                 (unsigned)CPU_MAX_TRAPS );
@@ -231,22 +305,13 @@ static void cmd_trap_handler( console_instance_t * p_instance, char * input )
     }
 
     console_select_debugger( p_instance );
-    if( has_value )
-        console_command_printk( p_instance->socket_accepted, "Trap set: %s $%04X = $%02X\r\n",
-                                access_name, (unsigned)address, (unsigned)value );
-    else
-        console_command_printk( p_instance->socket_accepted, "Trap set: %s $%04X\r\n", access_name, (unsigned)address );
+    print_trap_rule( p_instance, "Trap set: ", &rule );
 }
 
 static bool_t parse_memory_range( const char * input, uint32_t * addr, uint32_t * count )
 {
     const char * count_arg = parse_hex( input, UINT16_MAX, addr );
-    if( count_arg == NULL || *count_arg != ' ' || !isdigit( (unsigned char)count_arg[1] ) ) return FALSE;
-    char * end;
-    unsigned long length = strtoul( count_arg + 1, &end, 10 );
-    if( *end != '\0' || length == 0 || length > 0x10000ul ) return FALSE;
-    *count = (uint32_t)length;
-    return TRUE;
+    return count_arg != NULL && *count_arg == ' ' && parse_count( count_arg + 1, 0x10000u, count );
 }
 
 static void cmd_dump_handler( console_instance_t * p_instance, char * input )
@@ -287,7 +352,7 @@ static void cmd_disasm_handler( console_instance_t * p_instance, char * input )
     }
     for( ; addr <= UINT16_MAX && count != 0; count-- )
     {
-        addr += disasm_instruction( cmd_print_line, (uint16_t)addr );
+        addr += disasm_instruction( cmd_print_line, (uint16_t)addr, DISASM_COMMENT );
     }
 }
 
@@ -390,6 +455,7 @@ void commands_add_breakpoint( void )
     console_add_command( &command_trap );
     console_add_command( &command_step );
     console_add_command( &command_cont );
+    console_add_command( &command_trace );
     console_add_command( &command_next );
     console_add_command( &command_pause );
     console_add_command( &command_status );
@@ -399,4 +465,5 @@ void commands_add_breakpoint( void )
     console_add_command( &command_poke );
     console_add_command( &command_zpg16 );
     console_add_command( &command_spoof );
+    console_add_command( &command_softsw );
 }

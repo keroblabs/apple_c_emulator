@@ -38,7 +38,7 @@ for it and wait for the prompt instead of assuming connection means ready.
 | Input limit | At most 127 bytes before the terminator. Use lowercase command and subcommand names, a single space between tokens, and no leading or trailing whitespace. |
 | Output | Replies mix LF and CRLF, with blank lines around prompts. Buffer until a full prompt is present, then split the preceding text into lines. A TCP read can contain part of a line, several lines, or several prompts. |
 | Errors | Unknown commands and many invalid arguments produce only another prompt, not a structured error. Check for the expected output and verify state changes when possible. |
-| Sessions | Use one controlling connection. Breakpoints, traps, and CPU state are shared. Disassembly and stop records are broadcast; the prompt that accompanies an asynchronous stop goes to the currently selected controlling client. |
+| Sessions | Use one controlling connection. Breakpoints, traps, and CPU state are shared. Disassembly, soft-switch dumps, and stop records are broadcast; the prompt that accompanies an asynchronous stop goes to the currently selected controlling client. |
 
 Send one command at a time; don't pipeline execution commands. In particular:
 
@@ -53,8 +53,8 @@ Send one command at a time; don't pipeline execution commands. In particular:
   command prompt.
 - Make reads time-bounded and preserve bytes past each prompt for the next
   response. The socket output is nonblocking and has no retry or loss
-  detection. Keep memory requests small, verify output before using it, and
-  don't blindly resend `step` or `cont` after a timeout.
+  detection. Keep memory and verbose trace requests small, verify output
+  before using it, and don't blindly resend execution commands after a timeout.
 
 ## Command reference
 
@@ -71,14 +71,18 @@ decimal.
 | `brk list` | Lists occupied slots as `INDEX: $ADDR`, one per line in index order. An empty table produces no breakpoint lines. |
 | `brk del INDEX` | Clears a slot. Use a single decimal digit `0` through `7`; there is no confirmation text. Verify with `brk list`. |
 | `trap state [NEW_STATE]` | Reports `Trap state: on` or `Trap state: off`. Passing `on` or `off` enables or disables matching without deleting rules. |
+| `trap list` | Lists all installed traps, even when matching is off. Each line shows the access type, address, and optional value filter. |
 | `trap read $ADDR [$VALUE]` | Stops after a CPU data read from `$ADDR`. If `$VALUE` is given, only that returned byte matches. Excludes instruction fetches. |
 | `trap write $ADDR [$VALUE]` | Stops after a CPU write to `$ADDR`. If `$VALUE` is given, only that byte on the bus matches. |
 | `trap clear $ADDR` | Removes the trap at `$ADDR`, whether it watches reads or writes. |
 | `pause` | Stops at the current instruction boundary without executing the next instruction. Returns a stop record and prompt immediately. Repeating it does not advance the CPU. |
 | `status` | Reports `Status: STATE PC=$ADDR cycles=N` and a prompt without changing execution state. |
+| `softsw` | Lists current soft-switch values as `SW_NAME = N`, one per line. It does not read live I/O or change any switches. |
 | `step` | From a debugger stop, executes one instruction and returns a stop record and prompt. If not stopped, replies `Error: CPU is not stopped`. |
 | `next` | Same as `step`, including at `JSR`. It does not step over subroutines. |
 | `cont` | Resumes normal execution with breakpoints enabled. Returns an immediate prompt. A later stop produces a separate record and prompt. |
+| `trace cycles COUNT` | Runs for `COUNT` emulated CPU cycles, with disassembly and pre-instruction registers, then stops at an instruction boundary. |
+| `trace run COUNT` | Runs to the same cycle limit without disassembly. Reports the cycle count and final registers when it stops. |
 | `dump $ADDR COUNT` | Shows 1–256 bytes in aligned 16-byte hex rows. It never reads live I/O; unavailable bytes appear as `??`. The range must not wrap past `$FFFF`. |
 | `dump help` | Prints the `dump` syntax. |
 | `disasm $ADDR COUNT` | Disassembles up to `COUNT` instructions without reading live I/O or changing slot selection. |
@@ -115,11 +119,37 @@ can advance by the time the client receives it.
 - `cont` at a PC that still has a breakpoint can stop immediately at the
   same PC. To pass it, `step` once before continuing, or remove **all**
   entries at that PC if you no longer need them.
-- `pause`, `cont`, an accepted `step`/`next`, a successful `brk add`,
+- `pause`, `cont`, an accepted `step`/`next`/`trace`, a successful `brk add`,
   `brk del`, a successful `trap read`/`write`, and `trap state on` select
   the client that gets future stop prompts.
   `exit` clears that selection if it belongs to the disconnecting client;
   the CPU, breakpoints, and traps remain as they were.
+
+### Cycle-limited execution: `trace cycles` and `trace run`
+
+For example, `trace cycles 20` resumes the guest and prints one disassembly
+line per instruction, with the register values before the instruction runs.
+`trace run 20` resumes for the same budget without any disassembly, including
+at the stop. In both modes `COUNT` is a decimal CPU cycle count from `1` to
+`4294967295`, not an instruction count or a wall-clock duration.
+
+The CPU stops at the first instruction boundary at or past the cycle limit.
+The last instruction can take the total over the requested count; interrupt
+entry cycles count as well. If a breakpoint, trap, or `pause` stops the CPU
+before the limit, the trace ends early. `cont` or a guest reset cancels any
+outstanding budget. A second `trace` request while one is running is rejected.
+
+When started from a debugger stop, either trace mode executes the instruction
+at the stop PC even if a breakpoint is installed there. The breakpoint is
+still active and can stop the trace if execution returns to that address.
+
+As with `cont`, an accepted trace returns an immediate prompt. Its later
+stop frame contains `Trace complete: N cycles (requested COUNT)` or
+`Trace interrupted: N cycles (requested COUNT)`, followed by the final
+registers and another prompt. Trace stops do not disassemble the next
+instruction. For a script using the client below, consume the immediate
+prompt with `debug.command("trace run 1000")`, then wait for the stop with
+`stopped(debug.frame(timeout=20))`.
 
 ### Memory access traps
 
@@ -148,18 +178,25 @@ Setup, removal, and state changes return their own prompt. Example:
 ```text
 /> trap write $0400 $C1
 Trap set: write $0400 = $C1
+/> trap list
+write $0400 = $C1
 /> trap state
 Trap state: on
 /> trap clear $0400
 Trap cleared: $0400
 ```
 
+`trap list` prints one rule per line in the form `read $ADDR` or
+`write $ADDR = $VALUE`; the value suffix appears only for filtered traps.
+An empty list returns only the prompt. Use addresses, not row positions,
+when removing rules.
+
 ### Stop records
 
-On an execution breakpoint, a trap, `pause`, `step`, or `next`, the
-console prints the disassembly for the **stop PC**, then one register
-line, then a prompt on the controlling connection. Example (spacing and
-values can vary):
+Outside a cycle-limited trace, an execution breakpoint, a trap, `pause`,
+`step`, or `next` prints the disassembly for the **stop PC**, then one
+register line and a prompt on the controlling connection. Example
+(spacing and values can vary):
 
 ```text
  $2002: A9 2A   LDA #$2A     ;
@@ -222,6 +259,24 @@ If you're updating a script written for the older console, replace
 `dump $ADDR COUNT` with `disasm $ADDR COUNT` for instruction output, and
 replace `peek $ADDR COUNT` with `dump $ADDR COUNT` for passive byte reads.
 
+### Inspecting soft switches: `softsw`
+
+Send `softsw` with no arguments to inspect the emulator's stored soft-switch
+state without accessing live I/O. It reports RAM banking, slot ROM selection,
+video mode, and other switch values. For example, the output might include:
+
+```text
+SW_RAMRD = 0
+SW_RAMWR = 1
+SW_MEMPAGE = 0
+```
+
+Values are decimal: `0` and `1` mean off and on for flags, while `SW_MEMPAGE`
+is the selected auxiliary RAM page index. Scripts can match lines by switch
+name and read until the next prompt. `softsw` does not pause the CPU; use
+`pause` first to compare the switch state with a subsequent `dump` or
+`disasm` before guest code can change it.
+
 ### Live bus access: `peek` and `poke`
 
 These are real guest bus accesses, even while the CPU is stopped. Use
@@ -276,8 +331,8 @@ reads the high byte from `$0100`, **not** `$0000`. An indirect read of
 `$C000` through this command reads the backing RAM byte, not the keyboard
 soft switch.
 
-This console has no register-set command, dedicated bank selector,
-conditional execution breakpoints, or trace stream.
+This console has no register-set command, dedicated bank selector, or
+conditional execution breakpoints.
 
 ## Automation patterns
 

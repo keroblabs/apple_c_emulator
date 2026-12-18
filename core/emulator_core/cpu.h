@@ -39,11 +39,25 @@ typedef enum
     CPU_EXEC_STEPPING,
 } cpu_execution_state_t;
 
+typedef struct
+{
+    uint32_t requested_cycles;
+    uint64_t elapsed_cycles;
+} cpu_trace_result_t;
+
 typedef enum
 {
     CPU_TRAP_READ,
     CPU_TRAP_WRITE,
 } cpu_trap_access_t;
+
+typedef struct
+{
+    uint16_t address;
+    uint8_t value;
+    bool_t match_value;
+    cpu_trap_access_t access;
+} cpu_trap_t;
 
 typedef struct
 {
@@ -82,6 +96,8 @@ cpu_execution_state_t cpu_get_execution_state( void );
 void cpu_pause( void );
 bool_t cpu_request_step( void );
 void cpu_continue( void );
+bool_t cpu_trace_start( uint32_t count, dump_hdl_t output );
+bool_t cpu_trace_get_result( cpu_trace_result_t * result );
 void cpu_turbo_mode( bool_t state );
 
 bool_t cpu_get_turbo_mode( void );
@@ -110,6 +126,7 @@ bool_t cpu_traps_enabled( void );
 void cpu_traps_enable( bool_t enabled );
 bool_t cpu_trap_set( uint16_t address, cpu_trap_access_t access, const uint8_t * expected_value );
 bool_t cpu_trap_clear( uint16_t address );
+bool_t cpu_trap_get( size_t index, cpu_trap_t * rule );
 bool_t cpu_trap_get_hit( cpu_trap_hit_t * hit );
 
 void cpu_get_regs( regsrec_t * regs );

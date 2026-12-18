@@ -48,6 +48,9 @@ static uint32_t cpu_max_cycles;
 static uint64_t start_halt_us;
 static uint32_t cpu_usage;
 static bool_t enable_trace = FALSE;
+static cpu_trace_result_t cycle_trace;
+static dump_hdl_t cycle_trace_output;
+static bool_t cycle_trace_skip_breakpoint;
 static uint32_t cpu_cycle_ms;
 
 static step_hook_t * step_hook_list;
@@ -66,14 +69,6 @@ static bool_t indexed_page_crossed;
 static bool_t operand_is_fetch;
 static uint16_t brkpoint_list[CPU_MAX_BRKPOINT];
 static regsrec_t regs;
-
-typedef struct
-{
-    uint16_t address;
-    uint8_t value;
-    bool_t match_value;
-    cpu_trap_access_t access;
-} cpu_trap_t;
 
 static cpu_trap_t traps[CPU_MAX_TRAPS];
 static size_t trap_count;
@@ -208,6 +203,13 @@ bool_t cpu_trap_clear( uint16_t address )
     return TRUE;
 }
 
+bool_t cpu_trap_get( size_t index, cpu_trap_t * rule )
+{
+    if( index >= trap_count ) return FALSE;
+    *rule = traps[index];
+    return TRUE;
+}
+
 bool_t cpu_trap_get_hit( cpu_trap_hit_t * hit )
 {
     if( !trap_pending || execution_state != CPU_EXEC_STOPPED ) return FALSE;
@@ -276,6 +278,7 @@ static void cpu_advance_cycles( uint32_t elapsed )
     total_of_cycles += elapsed;
     benchmark_cycles += elapsed;
     if( !turbo_mode ) cpu_cycle_counter += elapsed;
+    if( cycle_trace.requested_cycles != 0 ) cycle_trace.elapsed_cycles += elapsed;
 
     #ifdef ENABLE_VIDEO
     video_advance( elapsed );
@@ -289,7 +292,7 @@ uint32_t cpu_execute( void )
 
     if( execution_state == CPU_EXEC_RUNNING )
     {
-        if( is_brk_point( regs.pc ) )
+        if( !cycle_trace_skip_breakpoint && is_brk_point( regs.pc ) )
         {
             execution_state = CPU_EXEC_STOPPED;
             cpu_exec_step( regs.pc );
@@ -315,6 +318,11 @@ uint32_t cpu_execute( void )
         }
     }
 
+    /* A throttled call must not consume the first-instruction exception. */
+    cycle_trace_skip_breakpoint = FALSE;
+    if( cycle_trace_output != NULL )
+        disasm_instruction( cycle_trace_output, regs.pc, DISASM_REGISTERS );
+
     cycles = 0;
     AF_TO_EF;
 
@@ -326,9 +334,9 @@ uint32_t cpu_execute( void )
 
     INSTR_DECODE( opcode )
 
-    if( enable_trace )
+    if( enable_trace && cycle_trace.requested_cycles == 0 )
     {
-        disasm_instruction( board->p_print, disasm_pc );
+        disasm_instruction( board->p_print, disasm_pc, DISASM_REGISTERS );
         board->p_print( "\n" );
     }
 
@@ -377,7 +385,8 @@ uint32_t cpu_execute( void )
     cpu_advance_cycles( cycles - instruction_cycles );
     EF_TO_AF;
 
-    if( trap_pending || execution_state == CPU_EXEC_STEPPING )
+    if( trap_pending || execution_state == CPU_EXEC_STEPPING ||
+        (cycle_trace.requested_cycles != 0 && cycle_trace.elapsed_cycles >= cycle_trace.requested_cycles) )
     {
         if( trap_pending ) trap_hit.instruction_pc = disasm_pc;
         execution_state = CPU_EXEC_STOPPED;
@@ -420,16 +429,45 @@ void cpu_pause( void )
     execution_state = CPU_EXEC_STOPPED;
 }
 
+static void cpu_trace_clear( void )
+{
+    cycle_trace = (cpu_trace_result_t){ 0 };
+    cycle_trace_output = NULL;
+    cycle_trace_skip_breakpoint = FALSE;
+}
+
 bool_t cpu_request_step( void )
 {
     if( execution_state != CPU_EXEC_STOPPED ) return FALSE;
+    cpu_trace_clear();
     execution_state = CPU_EXEC_STEPPING;
     return TRUE;
 }
 
 void cpu_continue( void )
 {
+    cpu_trace_clear();
     execution_state = CPU_EXEC_RUNNING;
+}
+
+bool_t cpu_trace_start( uint32_t count, dump_hdl_t output )
+{
+    if( count == 0 || (execution_state == CPU_EXEC_RUNNING && cycle_trace.requested_cycles != 0) )
+        return FALSE;
+
+    cycle_trace = (cpu_trace_result_t){ .requested_cycles = count };
+    cycle_trace_output = output;
+    cycle_trace_skip_breakpoint = execution_state == CPU_EXEC_STOPPED;
+    execution_state = CPU_EXEC_RUNNING;
+    return TRUE;
+}
+
+bool_t cpu_trace_get_result( cpu_trace_result_t * result )
+{
+    if( execution_state != CPU_EXEC_STOPPED || cycle_trace.requested_cycles == 0 ) return FALSE;
+
+    *result = cycle_trace;
+    return TRUE;
 }
 
 uint16_t cpu_get_pc( void )
@@ -507,6 +545,8 @@ uint32_t cpu_get_run_period( void )
 
 void cpu_reset( void )
 {
+    cpu_trace_clear();
+
 	regs.a  = 0;
 	regs.x  = 0;
 	regs.y  = 0;

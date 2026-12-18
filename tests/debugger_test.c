@@ -352,6 +352,7 @@ static void check_trap_commands( void )
     console_instance_t * session = open_console( pair );
     int fd = pair[0];
     query( fd, "trap state\r", "Trap state: on" );
+    query_exact( fd, "trap list\r", "\r\n\r\n/> " );
     query( fd, "trap write $10000 $01\r", "Usage: trap" );
     query( fd, "trap read $C000 $100\r", "Usage: trap" );
 
@@ -385,6 +386,9 @@ static void check_trap_commands( void )
     query( fd, "trap clear $C001\r", "Trap cleared: $C001" );
     query( fd, "trap write $0400\r", "Trap set: write $0400" );
     query( fd, "trap state off\r", "Trap state: off" );
+    query_exact( fd, "trap list\r",
+                 "\r\nread $2000\r\nread $2001 = $11\r\nread $2003\r\nread $2004\r\n"
+                 "read $200F\r\nwrite $0400\r\n\r\n/> " );
     query_exact( fd, "cont\r", "\r\n\r\n/> " );
     run_without_trap( 6 );
     query( fd, "trap state on\r", "Trap state: on" );
@@ -417,12 +421,94 @@ static void check_trap_commands( void )
     close( fd );
 }
 
+static bool_t trace_irq( void )
+{
+    return TRUE;
+}
+
+static void check_trace_commands( void )
+{
+    reset_fixture();
+    const uint8_t program[] = {
+        0xa9, 0x2a,        /* LDA #$2A (2 cycles) */
+        0x85, 0x10,        /* STA $10 (3 cycles) */
+        0xe8,              /* INX (2 cycles) */
+        0x4c, 0x00, 0x20,  /* JMP $2000 (3 cycles) */
+    };
+    memcpy( ram_get_dma_pointer( ENTRY ), program, sizeof( program ) );
+
+    int pair[2];
+    console_instance_t * session = open_console( pair );
+    int fd = pair[0];
+    char reply[REPLY_SIZE];
+
+    query( fd, "trace cycles 0\r", "Usage: trace" );
+    query( fd, "trace run 4294967296\r", "Usage: trace" );
+    query_exact( fd, "trace cycles 5\r", "\r\n\r\n/> " );
+    query( fd, "trace run 100\r", "Error: trace already running" );
+    CHECK( cpu_execute() == 2 && cpu_get_execution_state() == CPU_EXEC_RUNNING );
+    CHECK( cpu_execute() == 3 && cpu_get_execution_state() == CPU_EXEC_STOPPED );
+    receive_reply( fd, reply );
+    const char * lda = strstr( reply, "$2000: A9 2A" );
+    const char * sta = strstr( reply, "$2002: 85 10" );
+    CHECK( lda != NULL && sta != NULL && lda < sta && strstr( reply, "$2004:" ) == NULL );
+    CHECK( strstr( reply, "Trace complete: 5 cycles (requested 5)" ) != NULL );
+    CHECK( strstr( reply, "PC=2004" ) != NULL && global_memory_read( 0x10 ) == 0x2a );
+    CHECK( cpu_execute() == 0 );
+
+    query_exact( fd, "trace run 1\r", "\r\n\r\n/> " );
+    CHECK( cpu_execute() == 2 && cpu_get_execution_state() == CPU_EXEC_STOPPED );
+    receive_reply( fd, reply );
+    CHECK( strstr( reply, "Trace complete: 2 cycles (requested 1)" ) != NULL );
+    CHECK( strstr( reply, "X=01" ) != NULL && strstr( reply, "PC=2005" ) != NULL );
+    CHECK( strstr( reply, "\n $" ) == NULL );
+
+    query( fd, "trap write $0010 $2A\r", "Trap set:" );
+    query_exact( fd, "trace run 100\r", "\r\n\r\n/> " );
+    run_without_trap( 2 );
+    CHECK( cpu_execute() == 3 && cpu_get_execution_state() == CPU_EXEC_STOPPED );
+    receive_reply( fd, reply );
+    CHECK( strstr( reply, "Trap hit: write $0010 = $2A" ) != NULL );
+    CHECK( strstr( reply, "Trace interrupted: 8 cycles (requested 100)" ) != NULL );
+    CHECK( strstr( reply, "\n $" ) == NULL );
+
+    cpu_reset();
+    const uint8_t jump_to_self[] = { 0x4c, 0x00, 0x20 };
+    memcpy( ram_get_dma_pointer( ENTRY ), jump_to_self, sizeof( jump_to_self ) );
+    query( fd, "brk add $2000\r", "New breakpoint 0: $2000" );
+    query_exact( fd, "cont\r", "\r\n\r\n/> " );
+    CHECK( cpu_execute() == 0 && cpu_get_execution_state() == CPU_EXEC_STOPPED );
+    receive_reply( fd, reply );
+    CHECK( strstr( reply, "PC=2000" ) != NULL );
+
+    query_exact( fd, "trace cycles 64\r", "\r\n\r\n/> " );
+    CHECK( cpu_execute() == 3 && cpu_get_execution_state() == CPU_EXEC_RUNNING );
+    CHECK( cpu_execute() == 0 && cpu_get_execution_state() == CPU_EXEC_STOPPED );
+    receive_reply( fd, reply );
+    CHECK( strstr( reply, "$2000: 4C 00 20" ) != NULL );
+    CHECK( strstr( reply, "Trace interrupted: 3 cycles (requested 64)" ) != NULL );
+    CHECK( strstr( reply, "PC=2000" ) != NULL );
+
+    cpu_reset();
+    global_memory_write( ENTRY, 0x58 ); /* CLI allows the IRQ at this boundary. */
+    cpu_hook_irq( trace_irq );
+    query_exact( fd, "trace run 8\r", "\r\n\r\n/> " );
+    CHECK( cpu_execute() == 9 && cpu_get_execution_state() == CPU_EXEC_STOPPED );
+    receive_reply( fd, reply );
+    CHECK( strstr( reply, "Trace complete: 9 cycles (requested 8)" ) != NULL );
+    CHECK( strstr( reply, "PC=2110" ) != NULL && strstr( reply, "\n $" ) == NULL );
+
+    console_terminate_instance( session );
+    close( fd );
+}
+
 int main( void )
 {
     CHECK( emulator_platform_init( LCD_WIDTH, LCD_HEIGHT ) );
     check_stepping_equivalence();
     check_pause_and_memory_commands();
     check_trap_commands();
+    check_trace_commands();
     emulator_platform_shutdown();
     return EXIT_SUCCESS;
 }
