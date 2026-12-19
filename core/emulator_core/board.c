@@ -14,6 +14,7 @@
 #include "hard_drive.h"
 #include "clock_card.h"
 #include "mouse.h"
+#include "mouse_spi.h"
 #include "led_frame.h"
 #include "printer.h"
 #include "serial.h"
@@ -122,7 +123,8 @@ bool_t board_startup( board_data_t * p_board )
 	disc_drive_init( board );
 	hdd_drive_init( board );
 	clock_card_init( board );
-	mouse_card_init( board );
+	//mouse_card_init( board );
+	mouse_spi_init( board );
 	printer_init( board );
 	serial_init( board );
 
@@ -132,7 +134,8 @@ bool_t board_startup( board_data_t * p_board )
 	printer_insert( 1 );
 	serial_insert( 2 );
 	clock_card_insert( 4 );
-	mouse_card_insert( 5 );
+	//mouse_card_insert( 5 );
+	mouse_spi_insert( 5 );
 
 	// start with turbo mode off
 	cpu_turbo_mode( FALSE );

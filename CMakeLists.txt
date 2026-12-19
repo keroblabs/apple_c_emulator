@@ -37,6 +37,7 @@ set(image_assets
     fw/clock_driver/clock_src.asm
     fw/hdd_driver/hdd_src_dma.asm
     fw/mouse_driver/mouse_src.asm
+    fw/mouse_driver/mouse_src_spi.asm
     fw/printer_driver/printer_src.asm
     fw/serial_driver/serial_src.asm
 )
@@ -64,6 +65,7 @@ add_library(apple_core STATIC
     core/emulator_core/keyboard.c
     core/emulator_core/led_frame.c
     core/emulator_core/mouse.c
+    core/emulator_core/mouse_spi.c
     core/emulator_core/paddles.c
     core/emulator_core/printer.c
     core/emulator_core/ram_ctrl.c

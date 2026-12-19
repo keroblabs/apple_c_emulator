@@ -52,7 +52,8 @@
 
 #define MOUSE_USE_FILE
 #define MOUSE_FW_BINARY		"rom/mouse_fw.bin"
-#define MOUSE_FW_SOURCE		"fw/mouse_driver/mouse_src.asm"
+//#define MOUSE_FW_SOURCE		"fw/mouse_driver/mouse_src.asm"
+#define MOUSE_FW_SOURCE		"fw/mouse_driver/mouse_src_mcu.asm"
 
 //////////////////////////////////////////////////////////////////////////////////////
 
@@ -650,7 +651,8 @@ void mouse_card_insert( uint8_t slot )
 
 	for( counter = 0; counter < 16; counter++ )
 	{
-		memory_io_set_handler( page + counter, mouse_io_controller, mouse_io_controller );
+		memory_io_set_handler( page + counter, mouse_io_controller_2, mouse_io_controller_2 );
+		//memory_io_set_handler( page + counter, mouse_io_controller, mouse_io_controller );
 	}
 }
 

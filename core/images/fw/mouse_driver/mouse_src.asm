@@ -44,7 +44,7 @@ init:
 		SEI
 		JSR	$FF58;			RTS
 		TSX
-		LDA	$0100,x
+		LDA	$0100,p
 		TAX
 		ASL
 		ASL

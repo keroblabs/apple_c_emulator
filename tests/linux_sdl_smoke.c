@@ -96,6 +96,96 @@ static void check_mouse( uint32_t window )
     CHECK( emulator_mouse_read( &x, &y, &pressure ) && pressure == 0 );
 }
 
+static regsrec_t call_mouse_rom( uint8_t entry, uint8_t a )
+{
+    const uint16_t guest = 0x2000;
+    uint8_t program[] = {
+        0x78,                       /* SEI */
+        0xa9, a,                    /* LDA #argument */
+        0xa2, 0xc5,                 /* LDX #slot ROM page */
+        0xa0, 0x50,                 /* LDY #slot I/O offset */
+        0x20, entry, 0xc5           /* JSR $C5xx */
+    };
+    memcpy( ram_get_dma_pointer( guest ), program, sizeof( program ) );
+    uint8_t * reset_low = ram_ctrl_get_pointer( 0xfffc, TRUE );
+    uint8_t * reset_high = ram_ctrl_get_pointer( 0xfffd, TRUE );
+    uint8_t saved_low = *reset_low;
+    uint8_t saved_high = *reset_high;
+    *reset_low = guest & 0xff;
+    *reset_high = guest >> 8;
+    cpu_reset();
+    *reset_low = saved_low;
+    *reset_high = saved_high;
+    cpu_turbo_mode( TRUE );
+
+    regsrec_t regs;
+    cpu_get_regs( &regs );
+    uint16_t initial_sp = regs.sp;
+    for( unsigned step = 0; step < 2000; step++ )
+    {
+        cpu_execute();
+        cpu_get_regs( &regs );
+        if( regs.pc == guest + sizeof( program ) ) break;
+    }
+    if( regs.pc != guest + sizeof( program ) || regs.sp != initial_sp )
+    {
+        fprintf( stderr, "Mouse ROM $C5%02X ended at PC=$%04X SP=$%04X (initial SP=$%04X)\n",
+                 entry, regs.pc, regs.sp, initial_sp );
+        exit( EXIT_FAILURE );
+    }
+    CHECK( regs.x == 0xc5 && regs.y == 0x50 );
+    return regs;
+}
+
+static void check_mouse_card( board_data_t * board, uint32_t window )
+{
+    enum { XL = 0x047d, YL = 0x04fd, XH = 0x057d, YH = 0x05fd,
+           STATUS = 0x077d, MODE = 0x07fd };
+    memory_write_io( 0xc006, 0 );  /* Select external slot ROMs. */
+    CHECK( ram_ctrl_read_8( 0xc5fb ) == 0xd6 );
+
+    call_mouse_rom( ram_ctrl_read_8( 0xc519 ), 0 ); /* INITMOUSE */
+    CHECK( !(call_mouse_rom( ram_ctrl_read_8( 0xc512 ), 1 ).ps & 1) );
+    CHECK( ram_ctrl_read_8( MODE ) == 1 );
+
+    ram_ctrl_write_8( XL, 0x2c );
+    ram_ctrl_write_8( YL, 7 );
+    ram_ctrl_write_8( XH, 1 );
+    call_mouse_rom( ram_ctrl_read_8( 0xc516 ), 0 ); /* POSMOUSE */
+    call_mouse_rom( ram_ctrl_read_8( 0xc514 ), 0 ); /* READMOUSE */
+    CHECK( ram_ctrl_read_8( XL ) == 0x2c && ram_ctrl_read_8( XH ) == 1 );
+    CHECK( ram_ctrl_read_8( YL ) == 7 && ram_ctrl_read_8( YH ) == 0 );
+
+    SDL_Event motion = { .motion = { .type = SDL_MOUSEMOTION, .windowID = window,
+                                     .xrel = 3, .yrel = 4, .state = SDL_BUTTON_LMASK } };
+    CHECK( SDL_PushEvent( &motion ) == 1 );
+    CHECK( emulator_platform_process() );
+    board->p_loop( 0 );
+    CHECK( call_mouse_rom( ram_ctrl_read_8( 0xc513 ), 0x42 ).ps & 1 );
+    call_mouse_rom( ram_ctrl_read_8( 0xc514 ), 0 );
+    CHECK( ram_ctrl_read_8( XL ) == 0x2f && ram_ctrl_read_8( YL ) == 11 );
+    CHECK( ram_ctrl_read_8( STATUS ) == 0xa0 ); /* Moved, button down. */
+
+    call_mouse_rom( ram_ctrl_read_8( 0xc512 ), 7 );
+    SDL_Event release = { .button = { .type = SDL_MOUSEBUTTONUP, .windowID = window,
+                                      .button = SDL_BUTTON_LEFT } };
+    CHECK( SDL_PushEvent( &release ) == 1 );
+    CHECK( emulator_platform_process() );
+    board->p_loop( 0 );
+    regsrec_t served = call_mouse_rom( ram_ctrl_read_8( 0xc513 ), 0x42 );
+    CHECK( !(served.ps & 1) && served.a == 0x42 );
+    CHECK( ram_ctrl_read_8( STATUS ) == 4 ); /* Button interrupt. */
+    CHECK( call_mouse_rom( ram_ctrl_read_8( 0xc513 ), 0 ).ps & 1 );
+
+    call_mouse_rom( ram_ctrl_read_8( 0xc512 ), 0 );
+    send_key( window, SDLK_k, KMOD_NONE, SDL_KEYDOWN );
+    send_key( window, SDLK_k, KMOD_NONE, SDL_KEYUP );
+    CHECK( emulator_platform_process() );
+    board->p_loop( 0 );
+    CHECK( memory_read_io( 0xc000 ) == ('K' | 0x80) );
+    CHECK( call_mouse_rom( 0x05, 0 ).a == ('K' | 0x80) ); /* BASIC IN with no mouse data. */
+}
+
 static bool_t has_text_pixels( void )
 {
     size_t pitch;
@@ -135,6 +225,7 @@ int main( int argc, char ** argv )
 
     check_keyboard( board, window );
     check_mouse( window );
+    check_mouse_card( board, window );
 
     SDL_Event close = { .window = { .type = SDL_WINDOWEVENT, .windowID = window,
                                     .event = SDL_WINDOWEVENT_CLOSE } };
