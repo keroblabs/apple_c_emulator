@@ -368,11 +368,16 @@ static void video_dma( void )
 	else
 	{
 		#ifdef ENABLE_80COL_VIDEO
-		//pixel_data = ( video_dma_hdl() << 14 ) | ( pixel_data & 0x3fff );
-		//max_index = 28;
-        phase_low = (pixel_data & 0xC000) ? 0x04 : FALSE;
-		pixel_data = ( video_dma_hdl() << 14 ) | pixel_data;
-        phase_high = (pixel_data & (((uint32_t)0xC000)<<14)) ? 0x04 : FALSE;
+        uint32_t next_data = video_dma_hdl();
+        uint32_t first_phase_bits = pixel_data & 0xC000u;
+        phase_low = first_phase_bits != 0;
+        phase_high = ( next_data & 0xC000u ) != 0;
+        if( local_hires && !local_text && !local_dhires )
+        {
+            // Keep both phases in the shadow key, outside the 28 pixel bits.
+            pixel_data = ( pixel_data & 0x3FFFu ) | ( first_phase_bits << 16 );
+        }
+        pixel_data |= next_data << 14;
         #else
 		pixel_data = ( video_dma_hdl() << 7 ) | ( pixel_data & 0x07F );
 		#endif

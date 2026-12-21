@@ -54,7 +54,8 @@ deadlines from [system_timer.h](system/system_timer.h). The old
 [timer.c](system/timer.c)/[timer.h](system/timer.h) implementation is deprecated
 and is not linked into the emulator.
 
-Run the headless SDL smoke test and floppy-write regression test with:
+Run the regression tests (including the headless SDL smoke test for boot text,
+input, and HIRES rendering) with:
 
 ```sh
 (cd build && ctest --output-on-failure)

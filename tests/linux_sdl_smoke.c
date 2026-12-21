@@ -200,6 +200,50 @@ static bool_t has_text_pixels( void )
     return FALSE;
 }
 
+static void check_hires( void )
+{
+    enum { HIRES_COLUMNS = 40, ZOOMED_WIDTH = SCREEN_WIDTH * 2,
+           COLUMN_WIDTH = ZOOMED_WIDTH / HIRES_COLUMNS };
+    const pixel_t blue = APP_RGB( 64, 128, 255 );
+    const pixel_t magenta = APP_RGB( 255, 0, 255 );
+
+    memory_write_io( 0xc00c, 0 ); /* 40 columns */
+    memory_write_io( 0xc050, 0 ); /* Graphics */
+    memory_write_io( 0xc052, 0 ); /* Full screen */
+    memory_write_io( 0xc054, 0 ); /* Page 1 */
+    memory_write_io( 0xc057, 0 ); /* HIRES */
+
+    uint8_t * row = ram_get_dma_pointer( 0x2000 );
+    for( size_t column = 0; column < HIRES_COLUMNS; column += 2 )
+    {
+        row[column] = 0xd5;
+        row[column + 1] = 0xaa;
+    }
+    video_advance( CPU_CLOCK_HZ / 10 );
+
+    size_t pitch;
+    const pixel_t * screen = emulator_framebuffer( &pitch );
+    const pixel_t * pixels = screen + LCD_TOP_MARGIN * pitch + LCD_LEFT_MARGIN;
+    for( size_t x = 0; x < ZOOMED_WIDTH; x++ )
+    {
+        if( pixels[x] != blue )
+        {
+            fprintf( stderr, "HIRES blue scanline: pixel %zu was %08x, expected %08x\n",
+                     x, pixels[x], blue );
+            exit( EXIT_FAILURE );
+        }
+    }
+
+    /* Change each byte's color phase independently and light a dot at a byte boundary. */
+    row[0] = 0x55;
+    row[3] = 0x2a;
+    row[5] = 0xab;
+    video_advance( CPU_CLOCK_HZ / 10 );
+    CHECK( pixels[0] == magenta && pixels[COLUMN_WIDTH] == blue );
+    CHECK( pixels[2 * COLUMN_WIDTH] == blue && pixels[3 * COLUMN_WIDTH] == magenta );
+    CHECK( pixels[5 * COLUMN_WIDTH] == APP_RGB( 255, 255, 255 ) );
+}
+
 int main( int argc, char ** argv )
 {
     CHECK( argc == 2 );
@@ -226,6 +270,7 @@ int main( int argc, char ** argv )
     check_keyboard( board, window );
     check_mouse( window );
     check_mouse_card( board, window );
+    check_hires();
 
     SDL_Event close = { .window = { .type = SDL_WINDOWEVENT, .windowID = window,
                                     .event = SDL_WINDOWEVENT_CLOSE } };
