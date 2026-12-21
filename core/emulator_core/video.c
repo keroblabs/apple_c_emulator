@@ -90,6 +90,14 @@ static const uint8_t expand_byte[] =     { 0x00,   0x03,   0x0C,   0x0F,   0x30,
 
 static pixel_t pixel_color[2];
 
+static const pixel_t hires_color[2][2] =
+{
+    { APP_RGB( 255,   0, 255 ), APP_RGB(   0, 255,   0 ) }, /* phase 0: violet (even), green (odd)  */
+    { APP_RGB(  64, 128, 255 ), APP_RGB( 255, 128,  64 ) }, /* phase 1: blue (even),   orange (odd) */
+};
+
+static uint8_t hires_scanline[ VIDEO_SCAN_COLUMNS ];
+
 //static pixel_t pixel_lores[16] =
 //{
 //    APP_RGB(0, 0, 0 ),
@@ -349,17 +357,138 @@ void video_h_scan( void )
 	}
 }
 
+static void video_render_hires_scanline( void )
+{
+    uint16_t left_margin = LCD_LEFT_MARGIN;
+    uint16_t top_margin = LCD_TOP_MARGIN;
+    uint16_t zoom_height = VIDEO_ZOOM_HEIGHT;
+
+    #ifdef VIDEO_RESCALE_SIZE
+    if( video_zoom == TRUE )
+    {
+        #ifndef VIDEO_CENTRED
+        left_margin = 0;
+        top_margin = 0;
+        #endif
+        zoom_height += VIDEO_ZOOM_INCREMENT;
+    }
+    #endif
+
+    size_t pitch;
+    pixel_t * framebuffer = emulator_framebuffer( &pitch );
+    pixel_t * row_out = framebuffer + ( vid_posy + top_margin ) * pitch + left_margin;
+
+    for( uint16_t pair = 0; pair < ( VIDEO_SCAN_COLUMNS / 2 ); pair++ )
+    {
+        uint8_t b0 = hires_scanline[ pair * 2 ];
+        uint8_t b1 = hires_scanline[ pair * 2 + 1 ];
+        uint32_t left_bits = ( pair > 0 ) ? ( ( uint32_t )( hires_scanline[ pair * 2 - 1 ] >> 5 ) & 0x03u ) : 0u;
+        uint32_t right_bits = ( pair < ( VIDEO_SCAN_COLUMNS / 2 - 1 ) ) ? ( ( uint32_t )hires_scanline[ pair * 2 + 2 ] & 0x03u ) : 0u;
+        uint32_t bits = left_bits
+                      | ( ( uint32_t )( b0 & 0x7Fu ) << 2 )
+                      | ( ( uint32_t )( b1 & 0x7Fu ) << 9 )
+                      | ( right_bits << 16 );
+        uint8_t phase_low = ( b0 >> 7 ) & 1u;
+        uint8_t phase_high = ( b1 >> 7 ) & 1u;
+
+        #ifdef ENABLE_VIDEO_SHADOW
+        uint32_t shadow_key = 0x40000000u | bits | ( ( uint32_t )phase_low << 18 ) | ( ( uint32_t )phase_high << 19 );
+        if( video_shadow[ pair ][ addr_posy ] == shadow_key )
+        {
+            continue;
+        }
+        video_shadow[ pair ][ addr_posy ] = shadow_key;
+        #endif
+
+        update_count++;
+
+        uint32_t vid_posx = ( uint32_t )pair * ( video_zoom ? 56u : 28u );
+        pixel_t * pixel_out = row_out + vid_posx;
+
+        for( uint16_t i = 0; i < 14; i++ )
+        {
+            uint8_t window = ( uint8_t )( ( bits >> i ) & 0x1Fu );
+            uint8_t phase = ( i < 7 ) ? phase_low : phase_high;
+            uint8_t parity = ( uint8_t )( i & 1u );
+            pixel_t pixel_temp;
+
+            if( window & 0x04u )
+            {
+                /* Lit pixel: adjacent lit pixel produces white; isolated lit pixel produces artifact color. */
+                pixel_temp = ( window & 0x0Au ) ? pixel_color[1] : hires_color[phase][parity];
+            }
+            else if( ( ( window & 0x0Au ) == 0x0Au ) && ( ( window & 0x11u ) != 0x11u ) )
+            {
+                /* Unlit pixel between two lit pixels (with at least one being a color dot) fills with color. */
+                pixel_temp = hires_color[phase][parity ^ 1u];
+            }
+            else if( ( pair == 0 ) && ( i == 0 ) && ( ( window & 0x18u ) == 0x08u ) )
+            {
+                /* Left border of an odd-parity color run (green/orange). */
+                pixel_temp = hires_color[phase][1];
+            }
+            else if( ( pair == ( VIDEO_SCAN_COLUMNS / 2 - 1 ) ) && ( i == 13 ) && ( ( window & 0x03u ) == 0x02u ) )
+            {
+                /* Right border of an even-parity color run (violet/blue). */
+                pixel_temp = hires_color[phase][0];
+            }
+            else
+            {
+                pixel_temp = pixel_color[0];
+            }
+
+            #ifdef ENABLE_80COL_VIDEO
+            for( uint16_t half = 0; half < 2; half++ )
+            {
+                uint16_t index = ( uint16_t )( i * 2 + half );
+                int zoom_w_cnt = ( video_zoom == TRUE ) ? zoom_mask_index[index] : 1;
+                while( zoom_w_cnt-- )
+                {
+                    for( uint16_t zoom_h_cnt = 0; zoom_h_cnt < zoom_height; zoom_h_cnt++ )
+                    {
+                        pixel_out[ zoom_h_cnt * pitch ] = pixel_temp;
+                    }
+                    pixel_out++;
+                }
+            }
+            #else
+            int zoom_w_cnt = ( video_zoom == TRUE ) ? zoom_mask_index[i] : 1;
+            while( zoom_w_cnt-- )
+            {
+                for( uint16_t zoom_h_cnt = 0; zoom_h_cnt < zoom_height; zoom_h_cnt++ )
+                {
+                    pixel_out[ zoom_h_cnt * pitch ] = pixel_temp;
+                }
+                pixel_out++;
+            }
+            #endif
+        }
+    }
+}
+
 static void video_dma( void )
 {
 	uint16_t index;
 	uint16_t left_margin;
 	uint16_t top_margin;
 	uint16_t zoom_height;
-    uint8_t phase_low;
-    uint8_t phase_high;
-    uint8_t phase;
-    uint8_t colour_info;
-    uint8_t colour_cnt;
+
+    if( local_hires && !local_text && !local_dhires )
+    {
+        hires_scanline[ addr_posx ] = global_memory_read( scan_address );
+        if( addr_posx == ( VIDEO_SCAN_COLUMNS - 1 ) )
+        {
+            video_render_hires_scanline();
+        }
+
+        scan_address++;
+
+        if( ++addr_posx >= VIDEO_SCAN_COLUMNS )
+        {
+            video_h_scan();
+        }
+        return;
+    }
 
 	if( ( addr_posx & 0x01 ) == 0 )
 	{
@@ -368,16 +497,7 @@ static void video_dma( void )
 	else
 	{
 		#ifdef ENABLE_80COL_VIDEO
-        uint32_t next_data = video_dma_hdl();
-        uint32_t first_phase_bits = pixel_data & 0xC000u;
-        phase_low = first_phase_bits != 0;
-        phase_high = ( next_data & 0xC000u ) != 0;
-        if( local_hires && !local_text && !local_dhires )
-        {
-            // Keep both phases in the shadow key, outside the 28 pixel bits.
-            pixel_data = ( pixel_data & 0x3FFFu ) | ( first_phase_bits << 16 );
-        }
-        pixel_data |= next_data << 14;
+        pixel_data = ( video_dma_hdl() << 14 ) | ( pixel_data & 0x3FFFu );
         #else
 		pixel_data = ( video_dma_hdl() << 7 ) | ( pixel_data & 0x07F );
 		#endif
@@ -406,9 +526,6 @@ static void video_dma( void )
 			#endif
 
 			update_count++;
-            colour_info = pixel_data & 0x0F;
-            colour_cnt = 0;
-            phase = phase_low;
             uint32_t vid_posx = ( ( ( addr_posx - 1 ) * ( video_zoom ? 56 : 28 ) ) ) / 2;
             
             size_t pitch;
@@ -424,19 +541,6 @@ static void video_dma( void )
                 }
                 else if( !local_text && !local_hires )
                 {
-                }
-                else
-                {
-                    if(!( index % 4 )) colour_info = pixel_data & 0x0F;
-                    if( index >= 14 ) phase = phase_high;
-
-                    switch( colour_info )
-                    {
-                        case 0x00: pixel_temp = pixel_color[0]; break;
-                        case 0x03: pixel_temp = phase ? APP_RGB( 64, 128, 255 ) : APP_RGB( 255, 0, 255 ); break;
-                        case 0x0C: pixel_temp = phase ? APP_RGB( 255, 128, 64 ) : APP_RGB( 0, 255, 0 ); break;
-                        case 0x0f: pixel_temp = pixel_color[1]; break;
-                    }
                 }
                 
                 int zoom_w_cnt = ( video_zoom == TRUE ) ? zoom_mask_index[index] : 1;

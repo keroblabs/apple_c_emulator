@@ -242,6 +242,36 @@ static void check_hires( void )
     CHECK( pixels[0] == magenta && pixels[COLUMN_WIDTH] == blue );
     CHECK( pixels[2 * COLUMN_WIDTH] == blue && pixels[3 * COLUMN_WIDTH] == magenta );
     CHECK( pixels[5 * COLUMN_WIDTH] == APP_RGB( 255, 255, 255 ) );
+
+    /* Adjacent lit pixels on an odd-even pair boundary (bits 1 and 2) must be white,
+       and isolated lit pixels must not smear into neighboring black pixels. */
+    const pixel_t black = APP_RGB( 32, 32, 32 );
+    const pixel_t white = APP_RGB( 255, 255, 255 );
+    const pixel_t green = APP_RGB( 0, 255, 0 );
+    enum { HIRES_PIXEL_WIDTH = COLUMN_WIDTH / 7 };
+
+    memset( row, 0x00, HIRES_COLUMNS );
+    row[0] = 0x06; /* 0 1 1 0 0 0 0 -> [Black, White, White, Black, ...] */
+    row[1] = 0x40; /* bit 6 (x = 13) lit across 2-byte pair boundary */
+    row[2] = 0x01; /* bit 0 (x = 14) lit across 2-byte pair boundary -> both White */
+    row[4] = 0x02; /* isolated odd pixel (bit 1) -> Green only at x = 29 */
+    row[6] = 0x1b; /* 1 1 0 1 1 0 0 -> [White, White, Black, White, White] */
+    video_advance( CPU_CLOCK_HZ / 10 );
+
+    CHECK( pixels[0 * HIRES_PIXEL_WIDTH] == black );
+    CHECK( pixels[1 * HIRES_PIXEL_WIDTH] == white );
+    CHECK( pixels[2 * HIRES_PIXEL_WIDTH] == white );
+    CHECK( pixels[3 * HIRES_PIXEL_WIDTH] == black );
+    CHECK( pixels[13 * HIRES_PIXEL_WIDTH] == white );
+    CHECK( pixels[14 * HIRES_PIXEL_WIDTH] == white );
+    CHECK( pixels[28 * HIRES_PIXEL_WIDTH] == black );
+    CHECK( pixels[29 * HIRES_PIXEL_WIDTH] == green );
+    CHECK( pixels[30 * HIRES_PIXEL_WIDTH] == black );
+    CHECK( pixels[42 * HIRES_PIXEL_WIDTH] == white );
+    CHECK( pixels[43 * HIRES_PIXEL_WIDTH] == white );
+    CHECK( pixels[44 * HIRES_PIXEL_WIDTH] == black );
+    CHECK( pixels[45 * HIRES_PIXEL_WIDTH] == white );
+    CHECK( pixels[46 * HIRES_PIXEL_WIDTH] == white );
 }
 
 int main( int argc, char ** argv )
